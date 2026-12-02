@@ -54,6 +54,30 @@
       .replace(/\bforall(?=\s*(?:\$|\\|[A-Za-z]))/gi, 'for all ');
   }
 
+  // A line that is clearly a bare equation (LaTeX commands, at most two
+  // ordinary words, no delimiters of its own) inside text that already uses
+  // $...$ elsewhere: wrap that line in $...$ so it renders instead of showing
+  // raw "\frac{...}" text. Lines inside $$...$$ or \[...\] blocks are left alone.
+  function wrapBareLatexLines(text) {
+    const source = String(text || '');
+    if (!source.includes('$') && !source.includes('\\(') && !source.includes('\\[')) return source;
+    let inDisplay = false;
+    return source.split('\n').map(line => {
+      const trimmed = line.trim();
+      if (trimmed === '$$' || trimmed === '\\[' || trimmed === '\\]') {
+        inDisplay = trimmed === '$$' ? !inDisplay : trimmed === '\\[';
+        return line;
+      }
+      if (inDisplay || !trimmed) return line;
+      if (/\$|\\\(|\\\[|\\begin\{/.test(trimmed)) return line;
+      if (!LATEX_COMMAND.test(trimmed)) return line;
+      const proseWords = trimmed.replace(/\\[A-Za-z]+/g, ' ').match(/\b[A-Za-z]{4,}\b/g) || [];
+      if (proseWords.length > 2) return line;
+      const indent = line.match(/^\s*/)[0];
+      return `${indent}$${trimmed}$`;
+    }).join('\n');
+  }
+
   function repairCommonOrphanInlineMath(text) {
     let source = String(text || '');
     const inlineDollars = source.match(/(?<!\$)\$(?!\$)/g) || [];
@@ -67,8 +91,16 @@
     const expression = '[A-Za-z][A-Za-z0-9_{}\\\\^]*\\s*=\\s*[^$\\s,;:.!?]+';
     const missingOpening = new RegExp(`(^|[\\s([:;,])(${expression})\\$(?=$|[\\s,;:.!?)}\\]])`, 'g');
     const missingClosing = new RegExp(`\\$(${expression})(?=(?:\\s+(?:and|or|then|where|gives|at)\\b)|[,;:.!?)]|$)`, 'gi');
-    source = source.replace(missingClosing, (_, value) => `$${value}$`);
-    source = source.replace(missingOpening, (_, prefix, value) => `${prefix}$${value}$`);
+    // Only repair a "$" that has no partner: count the unescaped "$" before it.
+    // An odd count means the "$" already closes an open pair (e.g. "$x + y = 5$").
+    const dollarsBefore = (whole, end) => (whole.slice(0, end).replace(/\\\$/g, '').match(/\$/g) || []).length;
+    // "$x=-1 gives": only an orphan when no partner "$" follows it.
+    const dollarsAfter = (whole, start) => (whole.slice(start).replace(/\\\$/g, '').match(/\$/g) || []).length;
+    source = source.replace(missingClosing, (match, value, offset, whole) =>
+      dollarsAfter(whole, offset + match.length) % 2 === 1 ? match : `$${value}$`);
+    // "y = 5$": only an orphan when it is not already closing an open "$".
+    source = source.replace(missingOpening, (match, prefix, value, offset, whole) =>
+      dollarsBefore(whole, offset + prefix.length) % 2 === 1 ? match : `${prefix}$${value}$`);
     return source;
   }
 
@@ -199,7 +231,14 @@
     source = repairLegacySquaredDifference(source);
     source = repairJoinedMathProse(source);
     source = repairCommonOrphanInlineMath(source);
-    source = source.replace(/(?<!\$)\b([xyz]\s*=\s*[+-]?\d+(?:\.\d+)?)\$(?=\s|$)/gi, '$$$1$');
+    source = wrapBareLatexLines(source);
+    // Repair an orphan closing "$" such as "y = 5$" (missing opening "$").
+    // Only when that "$" is not already closing a pair: "$x+y=5$" must stay as it is.
+    source = source.replace(/(?<!\$)\b([xyz]\s*=\s*[+-]?\d+(?:\.\d+)?)\$(?=\s|$)/gi, (match, expr, offset, whole) => {
+      const before = whole.slice(0, offset).replace(/\\\$/g, '');
+      const openDollars = (before.match(/\$/g) || []).length;
+      return openDollars % 2 === 1 ? match : `$${expr}$`;
+    });
     source = normalizeDollarRuns(source);
     source = pairTrailingDisplayDelimiter(source);
 

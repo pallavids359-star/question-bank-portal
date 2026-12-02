@@ -110,6 +110,10 @@
       defaultMarks:   val('bqMetaMarks') || '4',
       negMarks:       val('bqMetaNegMarks') || '1',
       defaultDiff:    val('bqMetaDiff') || 'Medium',
+      // Previous Year paper details typed in the boxes (override @paper/@year).
+      pyqPaper:       isPreviousYear ? (val('bqPyqPaper') || '').trim() : '',
+      pyqYear:        isPreviousYear ? (val('bqPyqYear') || '').trim() : '',
+      pyqSession:     isPreviousYear ? (val('bqPyqSession') || '').trim() : '',
     };
   }
 
@@ -138,10 +142,17 @@
   function extractGrandTestHeader(rawText) {
     let paper = '';
     let year = '';
+    let session = '';
     const cleanLines = [];
     String(rawText || '').split('\n').forEach(line => {
       const paperMatch = line.match(/^\s*@paper\s*[:=]\s*(.+?)\s*$/i);
       const yearMatch = line.match(/^\s*@year\s*[:=]\s*(\d{4})\s*$/i);
+      // Previous Year: JEE session/shift or NEET/KCET series/code (optional).
+      const sessionMatch = line.match(/^\s*@(?:session|series|shift|code)\s*[:=]\s*(.+?)\s*$/i);
+      if (sessionMatch) {
+        if (!session) session = sessionMatch[1].trim();
+        return;
+      }
       if (paperMatch) {
         if (!paper) paper = paperMatch[1].trim();
         return;
@@ -152,7 +163,7 @@
       }
       cleanLines.push(line);
     });
-    return { paper, year, cleanText: cleanLines.join('\n') };
+    return { paper, year, session, cleanText: cleanLines.join('\n') };
   }
 
   // Assertion/Reason label clean-up (added). Runs before the unchanged
@@ -164,6 +175,17 @@
   // Every other line is returned exactly as written.
   const AR_WRAPPED_LABEL_RE = /^(\s*(?:\d{1,4}\s*[.)]\s*)?)(?:\\textbf\s*\{|\*\*|__)\s*((?:Assertion|Reason)(?:\s*\([AR]\))?\s*[:.\-–—]?)\s*(?:\}|\*\*|__)\s*([:.\-–—])?\s*/i;
   const AR_SAME_LINE_RE = /^(\s*(?:\d{1,4}\s*[.)]\s*)?Assertion(?:\s*\(A\))?\s*[:.\-–—].*?\S)\s+(Reason(?:\s*\(R\))?\s*[:.\-–—]\s*\S.*)$/;
+
+  // Pasted AI output (added): drop Markdown code-fence lines (``` or
+  // ```text) and unwrap bold metadata such as **@class: 11** or
+  // **@class:** 11, so the first question is not lost or split off.
+  function cleanPastedWrapper(rawText) {
+    return String(rawText || '')
+      .split('\n')
+      .filter(line => !/^\s*(?:```|~~~)[\w-]*\s*$/.test(line))
+      .map(line => line.replace(/^(\s*)(?:\*\*|__)(@[a-z_]+\s*:)(?:\*\*|__)?\s*(.*?)\s*(?:\*\*|__)?\s*$/i, '$1$2 $3'))
+      .join('\n');
+  }
 
   function normalizeAssertionReasonLabels(rawText) {
     return String(rawText || '').split('\n').map(line => {
@@ -1329,6 +1351,15 @@ if (mode === 'col1') {
       col1 = col1.filter(value => String(value || '').trim());
       col2 = col2.filter(value => String(value || '').trim());
 
+      // Remove the exam instruction ("Choose the correct answer from the
+      // options given below:") when it was read as, or glued onto, a column item.
+      const MATCH_INSTRUCTION_RE = /\s*(?:\(?[a-z]\)?[.)]\s*)?(?:(?:choose|select|pick|mark|identify)\s+)?(?:the\s+)?correct\s+(?:answer|option|match(?:ing)?|code)s?\s+(?:from|using|with|out\s+of)\s+(?:the\s+)?(?:options?|codes?|choices?)\s+(?:given\s+)?below\s*[:.]?\s*$/i;
+      const stripMatchInstruction = list => list
+        .map(value => String(value || '').replace(MATCH_INSTRUCTION_RE, '').trim())
+        .filter(Boolean);
+      col1 = stripMatchInstruction(col1);
+      col2 = stripMatchInstruction(col2);
+
       const ansParts = [];
       ['A', 'B', 'C', 'D'].forEach(k => {
         if (matrixAnswerMap[k] && matrixAnswerMap[k].length > 0) {
@@ -1386,6 +1417,7 @@ if (mode === 'col1') {
       let qLines = [];
       let solLines = [];
       let answer = '';
+      let answerSeen = false;
 
       for (let i = 0; i < lines.length; i++) {
         let line = (typeof lines[i] === 'string' ? lines[i] : lines[i].text).trim();
@@ -1397,6 +1429,7 @@ if (mode === 'col1') {
 
         if (isAnsLine(line)) {
           answer = stripAnsPrefix(line).trim();
+          answerSeen = true;
           continue;
         }
 
@@ -1405,9 +1438,22 @@ if (mode === 'col1') {
           if (rest) solLines.push(rest);
           for (let j = i + 1; j < lines.length; j++) {
             const sLine = (typeof lines[j] === 'string' ? lines[j] : lines[j].text).trim();
-            if (sLine) solLines.push(sLine);
+            if (!sLine) continue;
+            // "Ans:" written after the solution is still the answer.
+            if (!answer && isAnsLine(sLine)) {
+              answer = stripAnsPrefix(sLine).trim();
+              continue;
+            }
+            solLines.push(sLine);
           }
           break;
+        }
+
+        // Text after the answer line (without a "Solution:" heading) is the
+        // solution, not more question text.
+        if (answerSeen) {
+          solLines.push(line);
+          continue;
         }
 
         qLines.push(line);
@@ -1482,7 +1528,7 @@ if (mode === 'col1') {
   // ================================================================
   function parseText(rawText) {
     const meta = getMeta();
-    rawText = normalizeAssertionReasonLabels(rawText);
+    rawText = normalizeAssertionReasonLabels(cleanPastedWrapper(rawText));
     const grandTestHeader = meta.isPaperSet
       ? extractGrandTestHeader(rawText)
       : { paper: '', year: '', cleanText: rawText };
@@ -1497,7 +1543,8 @@ if (mode === 'col1') {
       const question = parser.parse(block, meta);
       if (meta.isPaperSet) {
         // Grand Test papers carry no year; Previous Year papers keep the @year header.
-        const paperYear = meta.isPreviousYear ? grandTestHeader.year : '';
+        const paperYear = meta.isPreviousYear ? (meta.pyqYear || grandTestHeader.year) : '';
+        const paperSession = meta.isPreviousYear ? (meta.pyqSession || grandTestHeader.session || '') : '';
         // Per-question @chapter is stored inside the paper metadata only; the
         // saved chapter column stays 'Full Syllabus' / 'Previous Year Questions'.
         const paperInline = extractInlineMetadata(block.lines);
@@ -1506,7 +1553,7 @@ if (mode === 'col1') {
         const paperClass = String(paperInline.klass || '').replace(/^class\s*/i, '').trim();
         // Grand Test: the paper name is assigned automatically (GT1, GT2…);
         // any @paper line is ignored. Previous Year keeps @paper as written.
-        const paperName = meta.isGrandTest ? state.autoGrandTestPaper : grandTestHeader.paper;
+        const paperName = meta.isGrandTest ? state.autoGrandTestPaper : (meta.pyqPaper || grandTestHeader.paper);
         // Per-question @concept (NCERT concept) is stored in the paper metadata.
         const paperConcept = String(paperInline.concept || '').trim();
         question.source = paperName;
@@ -1522,6 +1569,10 @@ if (mode === 'col1') {
           chapter: paperChapter,
         };
         if (paperConcept) paperMetadata.concept = paperConcept;
+        if (paperSession) {
+          paperMetadata.session = paperSession;
+          question.paperSession = paperSession;
+        }
         if (meta.isGrandTest) question.grandTest = paperMetadata;
         if (meta.isPreviousYear) question.previousYear = paperMetadata;
       }
@@ -1542,10 +1593,10 @@ if (mode === 'col1') {
       if (!q.subject && !meta.subject) q.errors.push(`Question #${num}: Subject is required.`);
       if (!selectedClass) q.errors.push(`Question #${num}: Class must be selected from the dropdown.`);
       if (!selectedChapter) q.errors.push(`Question #${num}: Chapter must be selected from the dropdown.`);
-      if (meta.isPreviousYear && !q.source) q.errors.push(`Question #${num}: @paper is required once at the top.`);
+      if (meta.isPreviousYear && !q.source) q.errors.push(`Question #${num}: Paper name is required (Paper name box, or @paper once at the top).`);
       if (meta.isGrandTest && !q.source) q.errors.push(`Question #${num}: Grand Test paper name (GT) is still being assigned. Please wait a moment.`);
       if (meta.isGrandTest && !q.paperConcept) q.errors.push(`Question #${num}: @concept (NCERT concept) is required for every question.`);
-      if (meta.isPreviousYear && !q.year) q.errors.push(`Question #${num}: @year must be a four-digit year at the top.`);
+      if (meta.isPreviousYear && !/^\d{4}$/.test(String(q.year || ''))) q.errors.push(`Question #${num}: Year must be a four-digit year (Year box, or @year once at the top).`);
       if (meta.isPaperSet && !['11', '12'].includes(q.paperClass)) q.errors.push(`Question #${num}: @class must be 11 or 12 for every question.`);
       if (meta.isPaperSet && !q.paperChapter) q.errors.push(`Question #${num}: @chapter is required for every question.`);
       if (meta.isPaperSet && meta.coverage !== 'Subject-wise' && !q.grandSubjectFromLatex) {
@@ -1562,6 +1613,17 @@ if (mode === 'col1') {
         if (!q.optA) q.errors.push(`Question #${num}: Option A is missing.`);
         if (!q.optB) q.errors.push(`Question #${num}: Option B is missing.`);
         if (!q.answer) q.errors.push(`Question #${num}: Correct answer is missing.`);
+        // Options that are really solution steps (AI output wrote the steps
+        // as A:/B:/C:/D: for a question that has no options).
+        const solutionLikeOption = ['A', 'B', 'C', 'D'].find(l => {
+          const text = String(q['opt' + l] || '');
+          return /\b(?:therefore|hence|thus|so)\b[^.]{0,40}\boption\s*\(?[A-D]\)?\s+(?:is|are)\s+(?:the\s+)?correct/i.test(text)
+            || /^\s*for\s+option\s+\(?[A-D]\)?\b/i.test(text)
+            || /[✓✔]\s*$/.test(text);
+        });
+        if (solutionLikeOption) {
+          q.errors.push(`Question #${num}: Option ${solutionLikeOption} looks like solution text, not an answer choice. If this question has no options, use @type: numerical with "Ans:".`);
+        }
       } else if (q.qType === 'matrix' || q.qType === 'match') {
         const hasMatMap = q.matrixAnswer && Object.keys(q.matrixAnswer).length > 0;
         if (!q.answer && !hasMatMap) {
@@ -1781,7 +1843,7 @@ function renderPaperDuplicate() {
     box.textContent = '';
     return;
   }
-  const label = p => (p.year ? `${p.paper} ${p.year}` : p.paper);
+  const label = p => [p.paper, p.year, p.session].filter(Boolean).join(' ');
   let tone = 'ok';
   let text = '';
   if (info.loading) {
@@ -1830,6 +1892,7 @@ async function checkPaperDuplicate(questions, requestId) {
         questionSet: meta.isGrandTest ? 'grand_test' : 'previous_year',
         paper: meta.isPreviousYear ? (header.source || '') : '',
         year: meta.isPreviousYear ? (header.year || '') : '',
+        session: meta.isPreviousYear ? (header.paperSession || '') : '',
         questions: texts,
       }),
     });
@@ -2956,7 +3019,7 @@ if (duplicateKey) {
     // Whole-paper duplicate: ask before saving a second copy of the paper.
     if (meta.isPaperSet && state.paperDuplicate && state.paperDuplicate.full) {
       const dup = state.paperDuplicate.full;
-      const dupName = dup.year ? `${dup.paper} ${dup.year}` : dup.paper;
+      const dupName = [dup.paper, dup.year, dup.session].filter(Boolean).join(' ');
       if (!confirm(`This paper is already saved as ${dupName}: all ${state.paperDuplicate.total} question(s) match.\n\nImport it again as a separate copy?`)) return;
     }
 

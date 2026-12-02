@@ -1973,6 +1973,19 @@ img,svg,canvas{max-width:100%;}
                 <option value="">Select Chapter</option>
               </select>
             </div>
+            <!-- Previous Year paper details (shown only on Previous Year Paper Import) -->
+            <div class="form-group" id="bqPyqPaperGroup" style="margin:0;display:none;">
+              <label style="font-size:11px;color:#8f9bba;">Paper Name *</label>
+              <input id="bqPyqPaper" type="text" maxlength="80" placeholder="e.g. NEET, JEE Main, KCET" autocomplete="off" style="background:#181d28;color:#fff;border:1px solid #2e364a;border-radius:6px;padding:6px 10px;font-size:12px;width:100%;box-sizing:border-box;">
+            </div>
+            <div class="form-group" id="bqPyqYearGroup" style="margin:0;display:none;">
+              <label style="font-size:11px;color:#8f9bba;">Year *</label>
+              <input id="bqPyqYear" type="text" inputmode="numeric" maxlength="4" placeholder="e.g. 2024" autocomplete="off" style="background:#181d28;color:#fff;border:1px solid #2e364a;border-radius:6px;padding:6px 10px;font-size:12px;width:100%;box-sizing:border-box;">
+            </div>
+            <div class="form-group" id="bqPyqSessionGroup" style="margin:0;display:none;">
+              <label id="bqPyqSessionLabel" style="font-size:11px;color:#8f9bba;">Series</label>
+              <input id="bqPyqSession" type="text" maxlength="60" placeholder="e.g. Code Q1" autocomplete="off" style="background:#181d28;color:#fff;border:1px solid #2e364a;border-radius:6px;padding:6px 10px;font-size:12px;width:100%;box-sizing:border-box;">
+            </div>
             <div class="form-group" id="bqCoverageGroup" style="margin:0;display:none;">
               <label style="font-size:11px;color:#8f9bba;">Full Syllabus Coverage *</label>
               <select id="bqMetaCoverage" style="background:#181d28;color:#fff;border:1px solid #2e364a;border-radius:6px;padding:6px 10px;font-size:12px;width:100%;"></select>
@@ -2013,7 +2026,7 @@ img,svg,canvas{max-width:100%;}
           </div>
           <div id="bqGrandTestHint" style="display:none;margin-top:10px;font-size:11px;color:#8f9bba;">
             <span id="bqGrandTestHintGT">Grand Test paper names are assigned automatically (GT1, GT2, GT3…), so no <code>@paper</code> line is needed. Add <code>@subject:</code>, <code>@class:</code> (11 or 12), <code>@chapter:</code> and <code>@concept:</code> (NCERT concept) to every question, plus optional <code>@type:</code> and <code>@difficulty:</code>.</span>
-            <span id="bqGrandTestHintPYQ">Add <code>@paper: NEET</code> and <code>@year: 2024</code> (required) once at the top. Add <code>@class:</code> (11 or 12) and <code>@chapter:</code> to every question. For PCMB, PCM or PCB papers, add <code>@subject:</code> to every question.</span>
+            <span id="bqGrandTestHintPYQ">Fill in Paper Name, Year and Session (JEE) / Series (NEET, KCET) above, or add <code>@paper: NEET</code>, <code>@year: 2024</code> and <code>@series: Q1</code> once at the top. The boxes win when both are given. Add <code>@class:</code> (11 or 12) and <code>@chapter:</code> to every question. For PCMB, PCM or PCB papers, add <code>@subject:</code> to every question.</span>
           </div>
           <div id="bqGrandTestPaperName" style="display:none;margin-top:8px;font-size:12px;font-weight:700;color:var(--gold);"></div>
           <!-- Whole-paper duplicate check (Grand Test / Previous Year) -->
@@ -5567,10 +5580,25 @@ function updateBulkImportMode() {
   const hintPYQ = document.getElementById('bqGrandTestHintPYQ');
   if (hintGT) hintGT.style.display = mode?.value === 'grand_test' ? '' : 'none';
   if (hintPYQ) hintPYQ.style.display = mode?.value === 'previous_year' ? '' : 'none';
+  ['bqPyqPaperGroup', 'bqPyqYearGroup', 'bqPyqSessionGroup'].forEach(groupId => {
+    const group = document.getElementById(groupId);
+    if (group) group.style.display = mode?.value === 'previous_year' ? '' : 'none';
+  });
+  updatePyqSessionLabel();
   updateGrandTestSubjectOptions();
   updateGrandTestSubjectVisibility();
   updateBulkExamOptions();
   if (window.BulkModule?.runParse) window.BulkModule.runParse();
+}
+
+// Previous Year: JEE papers have a Session (and shift); NEET and KCET have a Series / code.
+function updatePyqSessionLabel() {
+  const exam = document.getElementById('bqMetaExam')?.value || 'NEET';
+  const label = document.getElementById('bqPyqSessionLabel');
+  const input = document.getElementById('bqPyqSession');
+  const isJee = exam === 'JEE';
+  if (label) label.textContent = isJee ? 'Session' : 'Series';
+  if (input) input.placeholder = isJee ? 'e.g. Session 1, Shift 2' : 'e.g. Code Q1';
 }
 
 function updateBulkMarksForExam() {
@@ -5601,7 +5629,9 @@ function normalizeLatexExpr(expr){
   expr = expr.replace(/\^\\left\((.*?)\\right\)/g, '^{($1)}');
   expr = expr.replace(/\^\\left\[(.*?)\\right\]/g, '^{[$1]}');
   expr = expr.replace(/\^\(([^()]+)\)/g, '^{($1)}');
-  expr = expr.replace(/\^([0-9]+[+-]|[+-][0-9]+)/g, '^{$1}');
+  // Ion charges (Fe^3+, SO_4^2-) become ^{3+}; algebra such as x^2+y^2 or
+  // x^2-1 is left alone because another term follows the sign.
+  expr = expr.replace(/\^(?:([0-9]+[+-])(?![A-Za-z0-9\\({])|([+-][0-9]+))/g, (match, charge, signed) => `^{${charge || signed}}`);
   expr = expr.replace(/(\^\{[^}]*)\\left[\(\[]/g, '$1(');
   expr = expr.replace(/(\^\{[^}]*)\\right[\)\]]/g, '$1)');
   expr = expr.replace(/√\s*\(([^()]+)\)/g,'\\sqrt{$1}');
@@ -5764,7 +5794,9 @@ function convertToken(tokRaw){
   if(core.includes('^')){
     let work = core;
     work = work.replace(/\^\s*\{?\s*\(\s*([^()]+)\s*\)\s*\}?/g, '^{($1)}');
-    work = work.replace(/\^\s*\{?\s*([a-zA-Z0-9+\-]+)\s*\}?/g, '^{$1}');
+    // One exponent term only: x^2+y^2 -> x^{2}+y^{2}; a trailing sign is a charge (Fe^3+) only when nothing follows it.
+    work = work.replace(/\^\s*(\{\s*[^{}]*\}|[+\-]?[a-zA-Z0-9]+(?:[+\-](?![A-Za-z0-9(]))?|[+\-](?![A-Za-z0-9(]))/g, (m, exp) =>
+      exp.startsWith('{') ? '^{' + exp.slice(1, -1).trim() + '}' : '^{' + exp + '}');
     return { converted: true, latex: work, trailing };
   }
 
@@ -5801,7 +5833,8 @@ function smartConvertZone(text){
   text = text.replace(/([A-Za-z0-9_{}\)\]\\]+)\s+\^/g, '$1^');
   text = text.replace(/([A-Za-z0-9_{}\)\\]+)\s+_(?!_{2,})/g, '$1_');
   text = text.replace(/\^\s*\(([^()]+)\)/g, '^{($1)}');
-  text = text.replace(/\^\s*([0-9]+[+-]|[+-][0-9]+)/g, '^{$1}');
+  // Ion charges only (Fe^3+); x^2+y^2 and x^2-1 keep their algebra.
+  text = text.replace(/\^\s*(?:([0-9]+[+-])(?![A-Za-z0-9\\({])|([+-][0-9]+))/g, (match, charge, signed) => '^{' + (charge || signed) + '}');
   text=text.replace(/\\item\s*\[([^\]]*)\]\s*/g,'$1 ').replace(/\\item\b\s*/g,'\u2022 ').replace(/\\(?:begin|end)\{(?:itemize|enumerate)\*?\}\s*/g,'').replace(/\\(?:textbf|textit|emph|text)\{([^{}]*)\}/g,'$1').replace(/\\section\*?\{([^{}]*)\}/g,'$1\n');text=text.replace(/\u2212/g,'-');text=text.replace(/([\u2070\u00b9\u00b2\u00b3\u2074-\u2079\u207a\u207b]+)/g,m=>'^{'+m.split('').map(c=>UNICODE_SUPERSCRIPTS[c]||c).join('+')+'}');text=text.replace(/([\u2080-\u2089\u208a\u208b]+)/g,m=>'_{'+m.split('').map(c=>UNICODE_SUBSCRIPTS[c]||c).join('')+'}');text=text.replace(/\\begin\{([a-zA-Z*]+)\}[\s\S]*?\\end\{\1\}/g,m=>wrapMath(m));text=text.replace(/\bint\s+(\S.*?)\s+dx\b/g,(m,expr)=>wrapMath('\\int '+expr.trim()+'\\,dx'));text=text.replace(/\bsum\s+i\s*=\s*(\S+)\s+to\s+(\S+)/gi,(m,a,b)=>wrapMath('\\sum_{i='+a+'}^{'+b+'}'));text=text.replace(/\blim\s+([a-zA-Z])\s*->\s*(\S+)/gi,(m,v,to)=>wrapMath('\\lim_{'+v+'\\to '+to+'}'));const parts=text.split(/(\$[^$]*\$)/g);return parts.map(part=>{if(part.startsWith('$')&&part.endsWith('$')&&part.length>1)return part;return groupBalancedTokens(part).map(t=>{if(t.type==='space')return t.value;const r=convertToken(t.value);return r.converted?wrapMath(r.latex)+r.trailing:t.value;}).join('');}).join('');}
 function smartConvertRaw(raw){return splitFinalSegments(raw).map(seg=>{if(seg.value.startsWith('$')||seg.value.startsWith('{{IMG::'))return seg.value;return smartConvertZone(seg.value);}).join('');}
 function convertField(el,refocus){if(refocus===undefined)refocus=true;let raw=getFieldRaw(el);raw=smartConvertRaw(raw);const frag=buildEquationFragment(raw);el.innerHTML='';el.appendChild(frag);if(refocus)placeCursorAtEnd(el);}
@@ -6120,6 +6153,19 @@ fillDefaultPredef();
     if (window.BulkModule?.runParse) window.BulkModule.runParse();
   });
   if (bulkModeEl) bulkModeEl.addEventListener('change', updateBulkImportMode);
+  if (bulkExamEl) bulkExamEl.addEventListener('change', updatePyqSessionLabel);
+  let pyqDetailsTimer = null;
+  ['bqPyqPaper', 'bqPyqYear', 'bqPyqSession'].forEach(inputId => {
+    const input = document.getElementById(inputId);
+    if (!input) return;
+    input.addEventListener('input', () => {
+      if (inputId === 'bqPyqYear') input.value = input.value.replace(/\D/g, '').slice(0, 4);
+      clearTimeout(pyqDetailsTimer);
+      pyqDetailsTimer = setTimeout(() => {
+        if (window.BulkModule?.runParse) window.BulkModule.runParse();
+      }, 400);
+    });
+  });
   if (bulkCoverageEl) bulkCoverageEl.addEventListener('change', function() {
     updateGrandTestSubjectOptions();
     updateGrandTestSubjectVisibility();
@@ -6338,6 +6384,7 @@ function previousYearMetadataFor(question){
     klass:String(metadata.klass||''),
     chapter:String(metadata.chapter||''),
     concept:String(metadata.concept||''),
+    session:String(metadata.session||''),
     coverage:['Subject-wise','PCM','PCB','PCMB'].includes(storedCoverage)
       ? storedCoverage
       : 'Subject-wise'
@@ -6508,7 +6555,8 @@ optD:(isMatch||isNum||isTF)?'':eqVal('optD'),
       coverage:editingPreviousYear.coverage,
       klass:editingPreviousYear.klass,
       chapter:editingPreviousYear.chapter,
-      ...(editingPreviousYear.concept?{concept:editingPreviousYear.concept}:{})
+      ...(editingPreviousYear.concept?{concept:editingPreviousYear.concept}:{}),
+      ...(editingPreviousYear.session?{session:editingPreviousYear.session}:{})
     }:null
   };
 
@@ -7630,7 +7678,7 @@ const isAdmin = currentRole === 'admin';
     if(previousYear){
       const pyqMeta=document.createElement('div');
       pyqMeta.className='li-owner';
-      pyqMeta.textContent='Previous Year Question · '+(previousYear.paper||'Paper')+(previousYear.year?' · '+previousYear.year:'')+' · '+previousYear.coverage+(previousYear.klass?' · Class '+previousYear.klass:'')+(previousYear.chapter?' · '+previousYear.chapter:'')+(previousYear.concept?' · '+previousYear.concept:'');
+      pyqMeta.textContent='Previous Year Question · '+(previousYear.paper||'Paper')+(previousYear.year?' · '+previousYear.year:'')+(previousYear.session?' · '+previousYear.session:'')+' · '+previousYear.coverage+(previousYear.klass?' · Class '+previousYear.klass:'')+(previousYear.chapter?' · '+previousYear.chapter:'')+(previousYear.concept?' · '+previousYear.concept:'');
       main.appendChild(pyqMeta);
     }
    const reviewStatus = q.reviewStatus || 'pending';

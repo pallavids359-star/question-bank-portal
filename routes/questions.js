@@ -1940,9 +1940,11 @@ async function readSavedPaperIndex(questionSet) {
       const meta = (questionSet === 'previous_year' ? legacy.previousYear : legacy.grandTest) || {};
       const paper = String(row.source || meta.paper || '').trim();
       const year = questionSet === 'previous_year' ? String(row.year || meta.year || '').trim() : '';
+      // JEE session / NEET-KCET series makes it a different paper (e.g. JEE Main 2024 Session 1 vs 2).
+      const session = questionSet === 'previous_year' ? String(meta.session || '').trim() : '';
       if (!paper) continue;
-      const key = `${paper.toLowerCase()}\u0000${year}`;
-      if (!papers.has(key)) papers.set(key, { paper, year, questions: 0, keys: new Set() });
+      const key = `${paper.toLowerCase()}\u0000${year}\u0000${session.toLowerCase()}`;
+      if (!papers.has(key)) papers.set(key, { paper, year, session, questions: 0, keys: new Set() });
       const entry = papers.get(key);
       entry.questions += 1;
       const normalized = normalizeDuplicateQuestion(row.question);
@@ -1964,6 +1966,7 @@ router.post('/paper-duplicates', ...CREATE_ROLES, async (req, res) => {
   }
   const requestedPaper = String(req.body?.paper || '').trim().toLowerCase();
   const requestedYear = String(req.body?.year || '').trim();
+  const requestedSession = String(req.body?.session || '').trim().toLowerCase();
 
   try {
     const importedKeys = new Set(questions.map(normalizeDuplicateQuestion).filter(Boolean));
@@ -1975,9 +1978,10 @@ router.post('/paper-duplicates', ...CREATE_ROLES, async (req, res) => {
       const sameName = questionSet === 'previous_year'
         && requestedPaper
         && entry.paper.toLowerCase() === requestedPaper
-        && entry.year === requestedYear;
+        && entry.year === requestedYear
+        && String(entry.session || '').toLowerCase() === requestedSession;
       if (matched || sameName) {
-        papers.push({ paper: entry.paper, year: entry.year, questions: entry.questions, matched, sameName: Boolean(sameName) });
+        papers.push({ paper: entry.paper, year: entry.year, session: entry.session || '', questions: entry.questions, matched, sameName: Boolean(sameName) });
       }
     }
     papers.sort((a, b) => b.matched - a.matched || Number(b.sameName) - Number(a.sameName));

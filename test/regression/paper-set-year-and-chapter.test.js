@@ -10,8 +10,9 @@ const bulk = fs.readFileSync(path.join(root, 'public', 'bulk-import.js'), 'utf8'
 const frontend = fs.readFileSync(path.join(root, 'public', 'index.html'), 'utf8');
 
 test('Grand Test papers do not carry a year; Previous Year papers require one', () => {
-  assert.match(bulk, /const paperYear = meta\.isPreviousYear \? grandTestHeader\.year : ''/);
-  assert.match(bulk, /if \(meta\.isPreviousYear && !q\.year\) q\.errors\.push/);
+  // Year comes from the Year box, otherwise @year; Grand Test never has one.
+  assert.match(bulk, /const paperYear = meta\.isPreviousYear \? \(meta\.pyqYear \|\| grandTestHeader\.year\) : ''/);
+  assert.match(bulk, /if \(meta\.isPreviousYear && !\/\^\\d\{4\}\$\/\.test\(String\(q\.year \|\| ''\)\)\) q\.errors\.push/);
   assert.doesNotMatch(bulk, /if \(meta\.isPaperSet && !q\.year\)/);
 });
 

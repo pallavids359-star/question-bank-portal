@@ -46,8 +46,9 @@ test('Grand Test coverage is full syllabus only; Previous Year keeps Subject-wis
 });
 
 test('Grand Test import uses the automatic name and requires @concept; Previous Year keeps @paper', () => {
-  assert.match(bulk, /const paperName = meta\.isGrandTest \? state\.autoGrandTestPaper : grandTestHeader\.paper;/);
-  assert.match(bulk, /if \(meta\.isPreviousYear && !q\.source\) q\.errors\.push\(`Question #\$\{num\}: @paper is required once at the top\.`\)/);
+  // Previous Year: the Paper Name box wins, otherwise @paper from the text.
+  assert.match(bulk, /const paperName = meta\.isGrandTest \? state\.autoGrandTestPaper : \(meta\.pyqPaper \|\| grandTestHeader\.paper\);/);
+  assert.match(bulk, /if \(meta\.isPreviousYear && !q\.source\) q\.errors\.push\(`Question #\$\{num\}: Paper name is required/);
   assert.match(bulk, /if \(meta\.isGrandTest && !q\.paperConcept\) q\.errors\.push/);
   assert.match(bulk, /if \(paperConcept\) paperMetadata\.concept = paperConcept;/);
   assert.match(bulk, /const paper = await fetchGrandTestPaperName\(true\);/);
