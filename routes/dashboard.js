@@ -15,6 +15,61 @@ const { toLogicalUser } = require('../lib/user-role');
 
 const router = express.Router();
 const PAGE_SIZE = 1000;
+
+// ── Reliability helpers (added) ──────────────────────────────────
+// The dashboard runs many small queries across 9 databases. A brief database
+// hiccup used to fail the whole dashboard with an empty message such as
+// "questions:". Each query is now retried, count queries run a few at a
+// time, and errors always carry a readable reason.
+const RETRY_DELAYS_MS = [300, 900];
+const MAX_PARALLEL_COUNTS = 6;
+
+function describeDbError(error, status) {
+  if (!error) return status ? `HTTP ${status}` : 'unknown error';
+  const text = [error.message, error.code, error.details, error.hint]
+    .map(value => String(value || '').trim())
+    .filter(Boolean)
+    .join(' - ');
+  if (text) return text;
+  if (status) return `HTTP ${status}`;
+  return 'no response from the database (timeout or network error)';
+}
+
+function wait(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+// Runs a Supabase query builder factory; retries when it returns an error.
+async function runQueryWithRetry(label, makeQuery) {
+  let last = null;
+  for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
+    try {
+      const result = await makeQuery();
+      if (!result.error) return result;
+      last = new Error(`${label}: ${describeDbError(result.error, result.status)}`);
+    } catch (error) {
+      last = new Error(`${label}: ${describeDbError(error)}`);
+    }
+    if (attempt < RETRY_DELAYS_MS.length) await wait(RETRY_DELAYS_MS[attempt]);
+  }
+  throw last;
+}
+
+let activeCounts = 0;
+const countQueue = [];
+async function withCountSlot(task) {
+  if (activeCounts >= MAX_PARALLEL_COUNTS) {
+    await new Promise(resolve => countQueue.push(resolve));
+  }
+  activeCounts++;
+  try {
+    return await task();
+  } finally {
+    activeCounts--;
+    const nextInLine = countQueue.shift();
+    if (nextInLine) nextInLine();
+  }
+}
 let dashboardAggregatesSupported = true;
 
 // Read every real row without naming optional columns. Older installations may
@@ -22,12 +77,10 @@ let dashboardAggregatesSupported = true;
 async function readAll(table, columns = '*', client = supabase) {
   const rows = [];
   for (let from = 0; ; from += PAGE_SIZE) {
-    const { data, error } = await client
+    const { data } = await runQueryWithRetry(table, () => client
       .from(table)
       .select(columns)
-      .range(from, from + PAGE_SIZE - 1);
-
-    if (error) throw new Error(`${table}: ${error.message}`);
+      .range(from, from + PAGE_SIZE - 1));
     const page = data || [];
     rows.push(...page);
     if (page.length < PAGE_SIZE) break;
@@ -73,13 +126,11 @@ async function readAllSince(
   const rows = [];
 
   for (let from = 0; ; from += PAGE_SIZE) {
-    const { data, error } = await client
+    const { data } = await runQueryWithRetry(table, () => client
       .from(table)
       .select(columns)
       .gte(field, cutoff.toISOString())
-      .range(from, from + PAGE_SIZE - 1);
-
-    if (error) throw new Error(`${table}: ${error.message}`);
+      .range(from, from + PAGE_SIZE - 1));
 
     const page = data || [];
     rows.push(...page);
@@ -95,19 +146,16 @@ async function countRows(
   applyFilters,
   client = supabase
 ) {
-  let query = client
-    .from(table)
-    .select('id', { count: 'exact', head: true });
+  const { count } = await withCountSlot(() => runQueryWithRetry(table, () => {
+    let query = client
+      .from(table)
+      .select('id', { count: 'exact', head: true });
 
-  if (applyFilters) {
-    query = applyFilters(query);
-  }
-
-  const { count, error } = await query;
-
-  if (error) {
-    throw new Error(`${table}: ${error.message}`);
-  }
+    if (applyFilters) {
+      query = applyFilters(query);
+    }
+    return query;
+  }));
 
   return Number(count) || 0;
 }
@@ -206,13 +254,11 @@ async function readAllGroupedQuestions(
       });
     });
 
-    const { data, error } =
-      await query.range(
+    const { data } = await runQueryWithRetry('questions', () =>
+      query.range(
         from,
         from + PAGE_SIZE - 1
-      );
-
-    if (error) throw error;
+      ));
 
     const page = data || [];
     rows.push(...page);
@@ -404,6 +450,9 @@ async function readDashboardQuestionGroups() {
           [...contributionMap.values()],
       };
     } catch (error) {
+      // Only switch to the slow compatibility reader when grouped counts are
+      // really not supported; a temporary failure must not flip it for good.
+      if (!/aggregate|PGRST123/i.test(String(error && error.message || ''))) throw error;
       dashboardAggregatesSupported = false;
 
       console.warn(
@@ -849,6 +898,17 @@ router.get('/recent', requireAuth, requireRole('admin'), async (req, res) => {
 
 // GET /api/dashboard
 router.get('/', requireAuth, requireRole('admin'), async (req, res) => {
+  const warnings = [];
+  const dashboardPart = async (label, promise, fallback) => {
+    try {
+      return await promise;
+    } catch (error) {
+      const message = (error && error.message) || String(error);
+      console.error('[dashboard part]', label, message);
+      warnings.push(`${label}: ${message}`);
+      return fallback;
+    }
+  };
   try {
     const now = new Date();
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -867,31 +927,33 @@ router.get('/', requireAuth, requireRole('admin'), async (req, res) => {
       recentAddedRows,
       recentEditedRows,
     ] = await Promise.all([
-      readDashboardQuestionGroups(),
-      readAll('users', 'id, name, email, role, subject, status', supabaseControl),
-      readAll('login_history', 'user_id, status, login_time, logout_time, last_activity_at, duration_seconds', supabaseControl),
-      countEffectiveQuestions(),
-      countEffectiveQuestions(
+      // Each part has its own fallback (added): if one part still fails after
+      // retries, the rest of the dashboard loads and that part shows "—".
+      dashboardPart('Question distribution', readDashboardQuestionGroups(), { distributionRows: [], contributionRows: [] }),
+      dashboardPart('Users', readAll('users', 'id, name, email, role, subject, status', supabaseControl), []),
+      dashboardPart('Login history', readAll('login_history', 'user_id, status, login_time, logout_time, last_activity_at, duration_seconds', supabaseControl), []),
+      dashboardPart('Total questions', countEffectiveQuestions(), null),
+      dashboardPart('Questions this week', countEffectiveQuestions(
         query =>
           query.gte(
             'created_at',
             week.toISOString()
           )
-      ),
-      countEffectiveQuestions(
+      ), null),
+      dashboardPart('Questions this month', countEffectiveQuestions(
         query =>
           query.gte(
             'created_at',
             month.toISOString()
           )
-      ),
-      readEffectiveQuestionsSince(
+      ), null),
+      dashboardPart('Questions today', readEffectiveQuestionsSince(
         'subject, klass, created_by, created_by_name, created_at',
         'created_at',
         today
-      ),
-      readRecentDashboardQuestions('created_at'),
-      readRecentDashboardQuestions('updated_at'),
+      ), null),
+      dashboardPart('Recently added', readRecentDashboardQuestions('created_at'), []),
+      dashboardPart('Recently edited', readRecentDashboardQuestions('updated_at'), []),
     ]);
 
     const subjects = new Set();
@@ -995,7 +1057,7 @@ router.get('/', requireAuth, requireRole('admin'), async (req, res) => {
     const userTimeStats = buildUserTimeStats(
   users,
   loginSessions,
-  questionsTodayRows,
+  questionsTodayRows || [],
   now
 );
     // Supply a name when ownership IDs exist but the denormalized name columns do not.
@@ -1098,7 +1160,7 @@ questionGroups.distributionRows.forEach(question => {
       totalEditors: byRole.editor,
       totalViewers: byRole.viewer,
       totalUsers: users.length,
-      questionsToday: questionsTodayRows.length,
+      questionsToday: questionsTodayRows ? questionsTodayRows.length : null,
       questionsWeek,
       questionsMonth,
       mostActiveUser: mostActiveEntry
@@ -1109,6 +1171,7 @@ questionGroups.distributionRows.forEach(question => {
       adderStats,
       userTimeStats,
       allUsers: users,
+      warnings,
     });
   } catch (err) {
     console.error('[dashboard]', err);

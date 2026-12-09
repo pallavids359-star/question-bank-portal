@@ -61,25 +61,32 @@ async function findAuthenticatedUser(req, columns) {
 }
 
 async function logLogin(userId, req, status) {
-  try {
-    const ua = req.headers['user-agent'] || '';
-    const { data } = await supabaseControl
-      .from('login_history')
-      .insert({
-        user_id:    userId || null,
-        last_activity_at: new Date().toISOString(),
-        duration_seconds: 0,
-        ip_address: (req.ip || req.connection?.remoteAddress || '').substring(0, 100),
-        browser:    ua.substring(0, 255),
-        device:     /Mobile|Android|iPhone|iPad/i.test(ua) ? 'Mobile' : 'Desktop',
-        status,
-      })
-      .select('id')
-      .maybeSingle();
-    return data;
-  } catch (err) {
-    return null;
+  const ua = req.headers['user-agent'] || '';
+  const row = {
+    user_id:    userId || null,
+    last_activity_at: new Date().toISOString(),
+    duration_seconds: 0,
+    ip_address: (req.ip || req.connection?.remoteAddress || '').substring(0, 100),
+    browser:    ua.substring(0, 255),
+    device:     /Mobile|Android|iPhone|iPad/i.test(ua) ? 'Mobile' : 'Desktop',
+    status,
+  };
+  // A brief database hiccup must not block a correct login: try up to 3 times.
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const { data, error } = await supabaseControl
+        .from('login_history')
+        .insert(row)
+        .select('id')
+        .maybeSingle();
+      if (!error && data) return data;
+      if (attempt === 3 && error) console.error('[login history]', error.message || error.code || error);
+    } catch (err) {
+      if (attempt === 3) console.error('[login history]', err && err.message);
+    }
+    if (attempt < 3) await new Promise(resolve => setTimeout(resolve, 250 * attempt));
   }
+  return null;
 }
 // ── Count active login sessions ───────────────────────────────
 async function countActiveLoginSessions(userId) {
@@ -166,12 +173,20 @@ router.post('/login', loginRateLimit, async (req, res) => {
 
     const cleanPass = String(password);
 
-    // Find user
-    const { data: activeUser, error: userError } = await supabaseControl
+    // Find user (one retry on a transient database error)
+    let { data: activeUser, error: userError } = await supabaseControl
       .from('users')
       .select('*')
       .eq('email', cleanEmail)
       .maybeSingle();
+    if (userError) {
+      await new Promise(resolve => setTimeout(resolve, 300));
+      ({ data: activeUser, error: userError } = await supabaseControl
+        .from('users')
+        .select('*')
+        .eq('email', cleanEmail)
+        .maybeSingle());
+    }
 
     if (userError) {
       console.error('[login lookup error]', userError);

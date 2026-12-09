@@ -2721,6 +2721,13 @@ async function apiReq(url, options = {}) {
     },
   });
 
+  // Sliding session: keep the renewed token the server sends while in use,
+  // so active users are not logged out after 8 hours.
+  const renewedToken = resp.headers.get('X-Refresh-Token');
+  if (renewedToken && token && Auth.getToken() === token) {
+    try { localStorage.setItem(Auth.TOKEN_KEY, renewedToken); } catch (_) {}
+  }
+
   if (resp.status === 401 && !url.includes('/auth/login')) {
     if (!_isLoggingIn) {
       Auth.clearAuth();
@@ -3363,7 +3370,8 @@ async function loadDashboard() {
     });
   try {
     const d = await apiReq('/api/dashboard');
-    const realCount=value=>Number.isFinite(Number(value))?Number(value):'—';
+    // null = that figure could not be loaded this time (shown as "—", not 0).
+    const realCount=value=>(value===null||value===undefined||value==='')?'—':(Number.isFinite(Number(value))?Number(value):'—');
     document.getElementById('dTotalQ').textContent    = realCount(d.totalQuestions);
     document.getElementById('dTotalSub').textContent  = realCount(d.totalSubjects);
     document.getElementById('dTotalCh').textContent   = realCount(d.totalChapters);
@@ -3396,6 +3404,11 @@ renderUserTimeStats(
     ? d.userTimeStats
     : []
 );
+    if (Array.isArray(d.warnings) && d.warnings.length) {
+      console.warn('[QBP] Dashboard parts not loaded:', d.warnings);
+      const parts = d.warnings.map(w => String(w).split(':')[0]).join(', ');
+      showToast('Some dashboard figures could not be loaded (' + parts + '). Refresh to try again.', true);
+    }
   } catch(e) {
     ['dTotalQ','dTotalSub','dTotalCh','dToday','dWeek','dMonth','dAdmins','dAdders','dEditors','dViewers','dActiveUser']
       .forEach(id=>{const el=document.getElementById(id);if(el)el.textContent='—';});
@@ -3410,7 +3423,7 @@ if (distribution) {
   distribution.innerHTML =
     '<div class="empty-state">Could not load question distribution.</div>';
 }
-    showToast('Dashboard load failed: ' + e.message, true);
+    showToast('Dashboard load failed: ' + (e.message || 'no response from the server. Please refresh.'), true);
   }
   await recentPromise;
 }

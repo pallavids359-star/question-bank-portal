@@ -40,6 +40,8 @@ app.use(cors({
     if (!origin || ALLOWED_ORIGINS.includes(origin)) return callback(null, true);
     return callback(null, false);
   },
+  // Renewed session tokens (see middleware/auth.js) are sent in this header.
+  exposedHeaders: ['X-Refresh-Token'],
 }));
 app.disable('x-powered-by');
 app.use((req, res, next) => {
