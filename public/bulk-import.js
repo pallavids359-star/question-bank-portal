@@ -22,6 +22,14 @@
   duplicateCheckPromise: Promise.resolve(),
   // Grand Test / Previous Year: duplicates are checked for the whole paper.
   paperDuplicate: null,
+  // Large imports: progressive card drawing and on-screen-only maths.
+  renderToken: 0,
+  finishCardRender: null,
+  lazyCardMath: true,
+  // Questions already saved by an import that stopped part-way, so a retry
+  // never saves them twice (and a Grand Test keeps the same GT name).
+  partiallySaved: new Map(), // question identity -> how many copies were saved
+  partialGrandTestPaper: '',
   // Grand Test papers are named automatically (GT1, GT2…) by the server.
   autoGrandTestPaper: '',
   autoGrandTestPaperLoad: null,
@@ -1947,8 +1955,13 @@ async function checkPreviousImports(questions, requestId) {
       }
     }
 
+    // Redraw only when the duplicate check changed something (added):
+    // redrawing 300 identical cards is what froze large imports.
+    const before = state.parsedQuestions.map(q => `${q.isDuplicate ? 1 : 0}|${q.dupAction || ''}|${q.existingId || ''}|${q.isValid ? 1 : 0}|${(q.errors || []).length}`).join(',');
     checkDuplicates(state.parsedQuestions);
-    renderCards();
+    const after = state.parsedQuestions.map(q => `${q.isDuplicate ? 1 : 0}|${q.dupAction || ''}|${q.existingId || ''}|${q.isValid ? 1 : 0}|${(q.errors || []).length}`).join(',');
+    if (before !== after) renderCards();
+    else updateStats();
   } catch (error) {
     console.error('[BULK] Duplicate check failed:', error);
   }
@@ -1998,7 +2011,43 @@ async function checkPreviousImports(questions, requestId) {
     return result;
   }
 
+  // ── Large imports (added): card maths is rendered only when the card is
+  // near the screen, so 300+ questions do not freeze the page. Cards far
+  // below show plain text until they are scrolled into view.
+  let lazyMathObserver = null;
+  function getLazyMathObserver() {
+    if (lazyMathObserver || typeof IntersectionObserver !== 'function') return lazyMathObserver;
+    lazyMathObserver = new IntersectionObserver(entries => {
+      entries.forEach(entry => {
+        if (!entry.isIntersecting) return;
+        const holder = entry.target;
+        lazyMathObserver.unobserve(holder);
+        fillLazyMath(holder);
+      });
+    }, { rootMargin: '900px 0px' });
+    return lazyMathObserver;
+  }
+  function fillLazyMath(holder) {
+    if (!holder || !holder.__bqText) return;
+    const text = holder.__bqText;
+    holder.__bqText = null;
+    holder.classList.remove('bq-math-pending');
+    holder.textContent = '';
+    holder.appendChild(renderCardNodeNow(text));
+  }
   function renderCardNode(text) {
+    if (!text) return document.createTextNode('');
+    const observer = state.lazyCardMath ? getLazyMathObserver() : null;
+    if (!observer) return renderCardNodeNow(text);
+    const holder = document.createElement('span');
+    holder.className = 'bq-math-pending';
+    holder.textContent = text;
+    holder.__bqText = text;
+    observer.observe(holder);
+    return holder;
+  }
+
+  function renderCardNodeNow(text) {
     if (!text) return document.createTextNode('');
 
     const processedText = window.QbpContentRenderer
@@ -2263,14 +2312,39 @@ async function checkPreviousImports(questions, requestId) {
       return;
     }
 
-    const frag = document.createDocumentFragment();
-    filtered.forEach((q) => {
-      const realIdx = state.parsedQuestions.indexOf(q);
-      frag.appendChild(renderCard(q, realIdx));
-    });
+    // Large imports (added): draw the first cards now and the rest in small
+    // time slices, so the page never stops responding. A newer render
+    // cancels an older one that is still drawing.
+    const token = ++state.renderToken;
+    const indexOf = new Map(state.parsedQuestions.map((q, i) => [q, i]));
+    const FIRST_BATCH = 20;
+    const SLICE_MS = 12;
+    let next = 0;
+    const drawUntil = (stop, deadline) => {
+      const frag = document.createDocumentFragment();
+      while (next < filtered.length && next < stop && (!deadline || performance.now() < deadline)) {
+        const q = filtered[next];
+        frag.appendChild(renderCard(q, indexOf.get(q)));
+        next++;
+      }
+      container.appendChild(frag);
+    };
 
     container.innerHTML = '';
-    container.appendChild(frag);
+    drawUntil(Math.min(FIRST_BATCH, filtered.length));
+    state.finishCardRender = () => {
+      if (token !== state.renderToken) return;
+      drawUntil(filtered.length);
+      state.finishCardRender = null;
+    };
+    const step = () => {
+      if (token !== state.renderToken) return;
+      drawUntil(filtered.length, performance.now() + SLICE_MS);
+      if (next < filtered.length) setTimeout(step, 0);
+      else state.finishCardRender = null;
+    };
+    if (next < filtered.length) setTimeout(step, 0);
+    else state.finishCardRender = null;
 
     updateStats();
     renderErrorPanel();
@@ -2323,6 +2397,7 @@ async function checkPreviousImports(questions, requestId) {
       row.className = 'bq-error-row';
       row.innerHTML = '<span class="bq-err-qnum">Q#' + (idx + 1) + '</span><span class="bq-err-msg">' + escapeHtml(e) + '</span>';
       row.onclick = () => {
+        if (state.finishCardRender) state.finishCardRender();
         const cardEl = document.getElementById('bqCard_' + idx);
         if (cardEl) cardEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
       };
@@ -2417,12 +2492,26 @@ function initEditor() {
     true;
     
 
+    let lineNumberCount = -1;
     function updateLineNumbers() {
       if (!ln) return;
-      const count = ta.value.split('\n').length;
-      let nums = '';
-      for (let i = 1; i <= count; i++) nums += i + '\n';
-      ln.textContent = nums;
+      // Count newlines without splitting the whole text, and rebuild the
+      // gutter only when the number of lines changes (large pastes).
+      let count = 1;
+      const value = ta.value;
+      for (let i = value.indexOf('\n'); i !== -1; i = value.indexOf('\n', i + 1)) count++;
+      if (count !== lineNumberCount || ln.textContent === '') {
+        const parts = [];
+        if (count > lineNumberCount && lineNumberCount > 0 && ln.textContent !== '') {
+          // Lines added: append only the new numbers.
+          for (let i = lineNumberCount + 1; i <= count; i++) parts.push(i);
+          ln.appendChild(document.createTextNode(parts.join('\n') + '\n'));
+        } else {
+          for (let i = 1; i <= count; i++) parts.push(i);
+          ln.textContent = parts.join('\n') + '\n';
+        }
+        lineNumberCount = count;
+      }
       ln.scrollTop = ta.scrollTop;
     }
 
@@ -2979,15 +3068,39 @@ if (duplicateKey) {
     }
     validateAll(state.parsedQuestions);
 
+    // Identity of a question for resuming a stopped import: the whole
+    // question (text, options, columns, answer), not just its stem, because
+    // many questions share a stem such as "Match List-I with List-II".
+    const savedKeyOf = q => JSON.stringify([
+      q.subject || meta.subject, selectedClass, q.qType || '', q.question || '',
+      q.optA || '', q.optB || '', q.optC || '', q.optD || '',
+      q.assertion || '', q.reason || '', q.statement1 || '', q.statement2 || '',
+      q.columnA || [], q.columnB || [], q.answer || '', q.numAnswer || '',
+    ]);
+    let alreadySavedCount = 0;
+    const savedToSkip = new Map(state.partiallySaved);
     const importList = state.parsedQuestions.filter(q => {
       if (q.ignored) return false;
       if (!q.isValid) return false;
       if (q.isDuplicate && q.dupAction === 'skip') return false;
+      if (savedToSkip.size) {
+        const key = savedKeyOf(q);
+        const left = savedToSkip.get(key) || 0;
+        if (left > 0) {
+          savedToSkip.set(key, left - 1);
+          alreadySavedCount++;
+          return false;
+        }
+      }
       return true;
     });
 
     if (!importList.length) {
-      if (typeof showToast === 'function') showToast('No valid questions ready to import.', true);
+      if (typeof showToast === 'function') {
+        showToast(alreadySavedCount
+          ? 'These questions were already saved by the previous import.'
+          : 'No valid questions ready to import.', true);
+      }
       return;
     }
 
@@ -3007,7 +3120,10 @@ if (duplicateKey) {
     let grandTestPaperNote = '';
     if (meta.isGrandTest) {
       try {
-        const paper = await fetchGrandTestPaperName(true);
+        // Finishing an import that stopped part-way: keep the same GT name.
+        const paper = state.partiallySaved.size && state.partialGrandTestPaper
+          ? state.partialGrandTestPaper
+          : await fetchGrandTestPaperName(true);
         applyGrandTestPaperName(importList, paper);
         grandTestPaperNote = ` as Grand Test paper ${paper}`;
       } catch (err) {
@@ -3075,9 +3191,9 @@ if (duplicateKey) {
         payload: updatePayload,
       }));
 
-    const createPayload = payloadEntries
-      .filter(({ q }) => q.dupAction !== 'overwrite')
-      .map(({ payload: createItem }) => createItem);
+    const createEntries = payloadEntries
+      .filter(({ q }) => q.dupAction !== 'overwrite');
+    const createPayload = createEntries.map(({ payload: createItem }) => createItem);
 
     try {
       let updatedCount = 0;
@@ -3096,12 +3212,35 @@ if (duplicateKey) {
 
       let res = { count: 0, duplicateCount: 0, data: [] };
 
-      if (createPayload.length) {
-        res = await apiReq('/api/questions/batch', {
-          method: 'POST',
-          body: JSON.stringify(createPayload),
+      // Large imports (added): save in batches of 50 so each request stays
+      // small and quick, with progress on the button.
+      const IMPORT_BATCH_SIZE = 50;
+      for (let start = 0; start < createPayload.length; start += IMPORT_BATCH_SIZE) {
+        const end = Math.min(start + IMPORT_BATCH_SIZE, createPayload.length);
+        if (btn) btn.textContent = `Importing ${end} / ${createPayload.length}…`;
+        let part;
+        try {
+          part = await apiReq('/api/questions/batch', {
+            method: 'POST',
+            body: JSON.stringify(createPayload.slice(start, end)),
+          });
+        } catch (batchError) {
+          batchError.savedCount = start;
+          batchError.totalCount = createPayload.length;
+          throw batchError;
+        }
+        res.count += Number(part?.count || 0);
+        res.duplicateCount += Number(part?.duplicateCount || 0);
+        if (Array.isArray(part?.data)) res.data.push(...part.data);
+        createEntries.slice(start, end).forEach(({ q }) => {
+          const key = savedKeyOf(q);
+          state.partiallySaved.set(key, (state.partiallySaved.get(key) || 0) + 1);
         });
+        if (meta.isGrandTest && importList[0]) state.partialGrandTestPaper = importList[0].source || state.partialGrandTestPaper;
       }
+      // Everything saved: nothing left to resume.
+      state.partiallySaved.clear();
+      state.partialGrandTestPaper = '';
 
       if (typeof showToast === 'function') {
         const importedCount = Number(res.count || 0);
@@ -3219,12 +3358,20 @@ if (ta) {
     typeof showToast ===
     'function'
   ) {
-
-    showToast(
-      'Import failed: ' +
-      message,
-      true
-    );
+    // Stopped part-way through a large import (added).
+    if (err && err.savedCount > 0) {
+      showToast(
+        `Import stopped after saving ${err.savedCount} of ${err.totalCount} question(s): ${message}. ` +
+        'Click Import again to save the rest - the saved ones will be skipped.',
+        true
+      );
+    } else {
+      showToast(
+        'Import failed: ' +
+        message,
+        true
+      );
+    }
   }
     } finally {
       if (btn) {

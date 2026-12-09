@@ -51,7 +51,7 @@ test('Grand Test import uses the automatic name and requires @concept; Previous 
   assert.match(bulk, /if \(meta\.isPreviousYear && !q\.source\) q\.errors\.push\(`Question #\$\{num\}: Paper name is required/);
   assert.match(bulk, /if \(meta\.isGrandTest && !q\.paperConcept\) q\.errors\.push/);
   assert.match(bulk, /if \(paperConcept\) paperMetadata\.concept = paperConcept;/);
-  assert.match(bulk, /const paper = await fetchGrandTestPaperName\(true\);/);
+  assert.match(bulk, /const paper = state\.partiallySaved\.size && state\.partialGrandTestPaper\n          \? state\.partialGrandTestPaper\n          : await fetchGrandTestPaperName\(true\);/);
   assert.match(bulk, /applyGrandTestPaperName\(importList, paper\);/);
 });
 

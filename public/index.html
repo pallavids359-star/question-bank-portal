@@ -2053,7 +2053,7 @@ img,svg,canvas{max-width:100%;}
 
             <!-- Editor Wrapper with Line Numbers -->
             <div style="position:relative;flex:1;display:flex;background:#0d0f14;min-height:650px;">
-              <div id="bqLineNumbers" style="width:40px;background:#131720;color:#4f5a70;font-family:monospace;font-size:12px;line-height:1.5;padding:12px 6px;text-align:right;user-select:none;overflow:hidden;border-right:1px solid #202634;">1</div>
+              <div id="bqLineNumbers" style="white-space:pre;width:40px;background:#131720;color:#4f5a70;font-family:monospace;font-size:12px;line-height:19.5px;padding:12px 6px;text-align:right;user-select:none;overflow:hidden;border-right:1px solid #202634;">1</div>
               <textarea id="bqTextarea" class="word-wrap" placeholder="Paste questions here in standard format:
 
 1. Which of the following is diamagnetic in nature?
@@ -9421,8 +9421,9 @@ window.deleteUser           = deleteUser;
 window.openResetPwModal     = openResetPwModal;
 window.closeResetPwModal    = closeResetPwModal;
 window.submitResetPassword  = submitResetPassword;
-window.onDiffSlider         = onDiffSlider;
-window.saveDifficulty       = saveDifficulty;
+// The difficulty slider was removed; only expose these if they still exist.
+if (typeof onDiffSlider === 'function') window.onDiffSlider = onDiffSlider;
+if (typeof saveDifficulty === 'function') window.saveDifficulty = saveDifficulty;
 window.changePassword       = changePassword;
 window.showPage             = showPage;
 window.Auth                 = Auth;   // useful for console debugging
