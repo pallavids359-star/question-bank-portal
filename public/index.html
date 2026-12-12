@@ -7677,21 +7677,27 @@ const isAdmin = currentRole === 'admin';
       top.appendChild(select);
     }
     const main=document.createElement('div');main.style.flex='1';
-    const meta=document.createElement('div');meta.className='li-meta';
-    meta.innerHTML=`<strong style="color:var(--gold);">${escapeHtml(String(q.mqpId||'').toUpperCase())}</strong>${q.mqpId?' &nbsp;•&nbsp; ':''}<span>${escapeHtml(q.subject||'')}</span> · Class ${escapeHtml(q.klass||'')} · ${escapeHtml(chapterDisplayName(q.subject,q.klass,q.chapter))} &nbsp;•&nbsp; ${QTYPE_LABELS[q.qType]||q.qType||'?'} &nbsp;•&nbsp; ${escapeHtml(q.difficulty||'Medium')}`;
-    main.appendChild(meta);
     const previousYear=previousYearMetadataFor(q);
     const grandTest=previousYear?null:grandTestMetadataFor(q);
+    // Grand Test / Previous Year: show the question's own class, chapter and
+    // concept (stored in the paper details), exactly like chapter-wise cards.
+    const paperMeta=previousYear||grandTest;
+    const cardClass=(paperMeta&&paperMeta.klass)?paperMeta.klass:q.klass;
+    const cardChapter=(paperMeta&&paperMeta.chapter)?paperMeta.chapter:q.chapter;
+    const cardConcept=paperMeta?(paperMeta.concept||''):q.topic;
+    const meta=document.createElement('div');meta.className='li-meta';
+    meta.innerHTML=`<strong style="color:var(--gold);">${escapeHtml(String(q.mqpId||'').toUpperCase())}</strong>${q.mqpId?' &nbsp;•&nbsp; ':''}<span>${escapeHtml(q.subject||'')}</span> · Class ${escapeHtml(String(cardClass||'').replace(/^class\s*/i,''))} · ${escapeHtml(chapterDisplayName(q.subject,cardClass,cardChapter))} &nbsp;•&nbsp; ${QTYPE_LABELS[q.qType]||q.qType||'?'} &nbsp;•&nbsp; ${escapeHtml(q.difficulty||'Medium')}`;
+    main.appendChild(meta);
     if(grandTest){
       const gtMeta=document.createElement('div');
       gtMeta.className='li-owner';
-      gtMeta.textContent='Grand Test · '+(grandTest.paper||'Paper')+(grandTest.year?' · '+grandTest.year:'')+' · '+grandTest.coverage+(grandTest.klass?' · Class '+grandTest.klass:'')+(grandTest.chapter?' · '+grandTest.chapter:'')+(grandTest.concept?' · '+grandTest.concept:'');
+      gtMeta.textContent='Grand Test · '+(grandTest.paper||'Paper')+(grandTest.year?' · '+grandTest.year:'')+' · '+grandTest.coverage;
       main.appendChild(gtMeta);
     }
     if(previousYear){
       const pyqMeta=document.createElement('div');
       pyqMeta.className='li-owner';
-      pyqMeta.textContent='Previous Year Question · '+(previousYear.paper||'Paper')+(previousYear.year?' · '+previousYear.year:'')+(previousYear.session?' · '+previousYear.session:'')+' · '+previousYear.coverage+(previousYear.klass?' · Class '+previousYear.klass:'')+(previousYear.chapter?' · '+previousYear.chapter:'')+(previousYear.concept?' · '+previousYear.concept:'');
+      pyqMeta.textContent='Previous Year Question · '+(previousYear.paper||'Paper')+(previousYear.year?' · '+previousYear.year:'')+(previousYear.session?' · '+previousYear.session:'')+' · '+previousYear.coverage;
       main.appendChild(pyqMeta);
     }
    const reviewStatus = q.reviewStatus || 'pending';
@@ -7733,15 +7739,15 @@ if(reviewStatus === 'accepted'){
 
 main.appendChild(statusLine);
 
-    if(q.topic && q.topic !== 'General'){
+    if(cardConcept && cardConcept !== 'General'){
       const conceptLabel=document.createElement('div');
       conceptLabel.style.fontSize='12px';
       conceptLabel.style.color='var(--muted)';
       conceptLabel.style.marginBottom='4px';
       conceptLabel.style.cursor='pointer';
-      conceptLabel.textContent='Concept: '+q.topic;
-      conceptLabel.title='Click to filter by concept: '+q.topic;
-      conceptLabel.onclick=()=>filterByConcept(q.topic);
+      conceptLabel.textContent='Concept: '+cardConcept;
+      conceptLabel.title='Click to filter by concept: '+cardConcept;
+      conceptLabel.onclick=()=>filterByConcept(cardConcept);
       main.appendChild(conceptLabel);
     }
 
