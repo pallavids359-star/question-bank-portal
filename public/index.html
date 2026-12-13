@@ -15,6 +15,7 @@
 <script src="match-display.js?v=20260826-4"></script>
 <script src="dashboard-view.js"></script>
 <script src="auth-view-state.js"></script>
+<script src="image-enhancer.js?v=20261213-1"></script>
 <style>
 /* ============================================================
    DESIGN TOKENS
@@ -2756,7 +2757,21 @@ async function apiRequest(path = '', options = {}) {
   return apiReq(API_QUESTIONS + path, options);
 }
 
+// Every question image (attach, paste, drag-drop, bulk import paste, bulk edit
+// attach) is cleaned up by the diagram enhancer before it is stored/uploaded.
+async function enhanceQuestionImage(dataUrl) {
+  const enhancer = window.QBImageEnhancer;
+  if (!enhancer || enhancer.enabled === false || typeof enhancer.enhanceDataUrl !== 'function') return dataUrl;
+  try {
+    return await enhancer.enhanceDataUrl(dataUrl);
+  } catch (error) {
+    console.warn('Image enhancement skipped:', error);
+    return dataUrl;
+  }
+}
+
 async function storeQuestionImage(dataUrl, subject, klass) {
+  dataUrl = await enhanceQuestionImage(dataUrl);
   const normalizedSubject = String(subject || '').trim().toLowerCase();
   const normalizedClass = String(klass || '')
     .replace(/^class\s*/i, '')
