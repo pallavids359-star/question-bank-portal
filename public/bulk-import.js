@@ -3486,6 +3486,12 @@ if (ta) {
     redoHistory,
     executeBulkImport,
     exportQuestions: () => {},
+    // Subject/class picked on the bulk import page (used for images pasted
+    // into the main import box, where no question card is open).
+    getImportImageMeta: () => {
+      const meta = getMeta();
+      return { subject: meta.subject || '', klass: meta.isPaperSet ? 'Full Syllabus' : (meta.klass || '') };
+    },
     getEditingQuestionMeta: () => {
       const q = state.parsedQuestions[state.editingIndex];
       return q

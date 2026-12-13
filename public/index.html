@@ -2778,30 +2778,38 @@ async function storeQuestionImage(dataUrl, subject, klass) {
     .trim();
 
   // Physics, Chemistry, Biology and Mathematics Classes 11 and 12 use external Cloudinary images.
-  // Other shards continue using the existing Base64 behavior for now.
-  if (
-    !['physics', 'chemistry', 'biology', 'mathematics'].includes(normalizedSubject)
-    || !['11', '12'].includes(normalizedClass)
-  ) {
+  const isMigratedShard = ['physics', 'chemistry', 'biology', 'mathematics'].includes(normalizedSubject)
+    && ['11', '12'].includes(normalizedClass);
+
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image')) {
     return dataUrl;
   }
 
-  const result = await apiReq('/api/uploads/image', {
-    method: 'POST',
-    body: JSON.stringify({
-      dataUrl,
-      subject:
-        normalizedSubject.charAt(0).toUpperCase()
-          + normalizedSubject.slice(1),
-      klass: normalizedClass,
-    }),
-  });
+  // Every other image (Grand Test / Previous Year "Full Syllabus", bulk import
+  // pastes) is uploaded too, so the field gets a short Cloudinary link instead of
+  // a long base64 text. If that upload fails, keep the old inline base64 behavior.
+  try {
+    const result = await apiReq('/api/uploads/image', {
+      method: 'POST',
+      body: JSON.stringify({
+        dataUrl,
+        subject:
+          normalizedSubject.charAt(0).toUpperCase()
+            + normalizedSubject.slice(1),
+        klass: normalizedClass,
+      }),
+    });
 
-  if (!result || typeof result.url !== 'string' || !result.url.startsWith('https://')) {
-    throw new Error('Image upload did not return a valid URL.');
+    if (!result || typeof result.url !== 'string' || !result.url.startsWith('https://')) {
+      throw new Error('Image upload did not return a valid URL.');
+    }
+
+    return result.url;
+  } catch (error) {
+    if (isMigratedShard) throw error;
+    console.warn('Image upload failed; keeping the image inline:', error);
+    return dataUrl;
   }
-
-  return result.url;
 }
 
 function noteUserInteraction() {
@@ -9463,7 +9471,7 @@ window.showPage             = showPage;
 window.Auth                 = Auth;   // useful for console debugging
 window.QP                   = QP;     // already assigned above
 </script>
-<script src="bulk-import.js?v=4.4"></script>
+<script src="bulk-import.js?v=4.5"></script>
 <script>
 /* ================================================================
    IMAGE ATTACH BUTTON HANDLERS
@@ -9558,7 +9566,7 @@ window.QP                   = QP;     // already assigned above
           compressed = await compressImage(dataUrl);
         }
 
-        const meta = window.BulkModule?.getEditingQuestionMeta?.();
+        const meta = window.BulkModule?.getEditingQuestionMeta?.() || window.BulkModule?.getImportImageMeta?.();
         const storedImage = await storeQuestionImage(
           compressed,
           meta?.subject || '',
@@ -9658,7 +9666,7 @@ window.QP                   = QP;     // already assigned above
     reader.onload = async (ev) => {
       const dataUrl = ev.target.result;
       const compressed = await compressImage(dataUrl);
-      const meta = window.BulkModule?.getEditingQuestionMeta?.();
+      const meta = window.BulkModule?.getEditingQuestionMeta?.() || window.BulkModule?.getImportImageMeta?.();
       const storedImage = await storeQuestionImage(
         compressed,
         meta?.subject || '',

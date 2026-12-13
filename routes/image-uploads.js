@@ -55,12 +55,6 @@ router.post(
     try {
       const { dataUrl, subject, klass } = req.body || {};
 
-      if (!isCloudinaryMigratedShard(subject, klass)) {
-        return res.status(400).json({
-          error: 'Cloudinary image upload is currently enabled only for Physics, Chemistry, Biology and Mathematics Classes 11 and 12.',
-        });
-      }
-
       if (
         typeof dataUrl !== 'string'
         || !/^data:image\/(?:jpeg|jpg|png|webp);base64,/i.test(dataUrl)
@@ -82,10 +76,18 @@ router.post(
         .replace(/^class\s*/i, '')
         .trim();
 
+      // Classes 11/12 keep their existing folders. Everything else (Grand Test /
+      // Previous Year "Full Syllabus", or no class picked yet) gets its own folder.
+      const knownSubject = ['physics', 'chemistry', 'biology', 'mathematics'].includes(normalizedSubject);
+      const folderSubject = knownSubject ? normalizedSubject : 'general';
+      const folderClass = isCloudinaryMigratedShard(subject, klass)
+        ? normalizedClass
+        : (/full\s*syllabus/i.test(normalizedClass) ? 'full-syllabus' : (normalizedClass || 'general'));
+
       const publicId = [
         'question-bank',
-        normalizedSubject,
-        normalizedClass,
+        folderSubject,
+        folderClass,
         `${Date.now()}-${crypto.randomUUID()}`,
       ].map(safeSegment).join('/');
 
