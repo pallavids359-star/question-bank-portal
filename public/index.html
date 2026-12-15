@@ -6944,19 +6944,32 @@ function renderFilterSubjects(){
     allPapers.textContent=isPreviousYearSet?'All Previous Year Papers':'All Grand Tests';
     fPaper.appendChild(allPapers);
     const values=[];
+    // Previous Year: one option per paper + year + session. The option shows
+    // only the session (e.g. "24 JAN MORNING"); the value still carries paper,
+    // year and session so the right paper is picked. When two papers share the
+    // same session text, the year and paper name are added to tell them apart.
+    const sessionCounts={};
+    if(isPreviousYearSet){
+      paperOptions.forEach(item=>{
+        const session=String(item?.session||'').trim().toLowerCase();
+        if(session&&String(item?.paper||'').trim())sessionCounts[session]=(sessionCounts[session]||0)+1;
+      });
+    }
     paperOptions.forEach(item=>{
       const paper=String(item?.paper||'').trim();
       if(!paper)return;
       const year=String(item?.year||'').trim();
       const session=String(item?.session||'').trim();
-      const coverage=String(item?.coverage||'').trim();
+      const paperWithYear=year&&!paper.includes(year)?paper+' '+year:paper;
       const option=document.createElement('option');
-      // Previous Year: one option per paper + year + session, shown like the
-      // card line, e.g. "JEE MAINS · 2026 · 24 JAN MORNING · PCM".
       option.value=isPreviousYearSet?JSON.stringify({paper,year,session}):paper;
-      option.textContent=isPreviousYearSet
-        ?[paper,year&&!paper.includes(year)?year:'',session,coverage].filter(Boolean).join(' · ')
-        :paper;
+      option.textContent=!isPreviousYearSet
+        ?paper
+        :!session
+          ?paperWithYear
+          :sessionCounts[session.toLowerCase()]>1
+            ?session+' · '+paperWithYear
+            :session;
       values.push(option.value);
       fPaper.appendChild(option);
     });
@@ -7090,7 +7103,12 @@ if(savedFilterConcept) savedFilterConcept.addEventListener('change',()=>{
 if(savedFilterType) savedFilterType.addEventListener('change',()=>{questionPage=1;loadQuestions(1,true);});
 ['fExam','fYear'].forEach(id=>{
   const select=document.getElementById(id);
-  if(select)select.addEventListener('change',()=>{questionPage=1;loadQuestions(1,true);});
+  if(select)select.addEventListener('change',()=>{
+    // A new exam type / year gives a new paper list, so start from "All papers".
+    const paperSelect=document.getElementById('fPaper');
+    if(paperSelect)paperSelect.value='';
+    questionPage=1;loadQuestions(1,true);
+  });
 });
 // Paper -> Class -> Chapter -> Concept (added): a new paper resets the rest.
 (function(){
@@ -9354,6 +9372,9 @@ async function loadQuestionFacets(){
   appendSelectedSavedPaper(params);
   const facetYear=questionSet==='previous_year'?(document.getElementById('fYear')?.value||''):'';
   if(facetYear)params.set('year',facetYear);
+  // Paper sets: years and papers follow the selected exam type.
+  const facetExam=['grand_test','previous_year'].includes(questionSet)?(document.getElementById('fExam')?.value||''):'';
+  if(facetExam)params.set('exam',facetExam);
 
   appendSelectedSavedChapters(params);
   const cacheKey=questionFacetCacheKey(params);

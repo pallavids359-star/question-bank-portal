@@ -20,6 +20,8 @@ function loadServerHelpers(rows) {
   const code = [
     'const GT_PAPER_NAME_RE = /^GT\\s*(\\d+)$/i;',
     'const MAX_CHAPTER_FILTERS = 50;',
+    "const SAVED_QUESTION_EXAMS = ['NEET', 'JEE', 'KCET', 'NEET/JEE'];",
+    fnSource(questions, 'function examFilterValues('),
     fnSource(questions, 'function isPaperQuestionSet('),
     fnSource(questions, 'function parseChapterList('),
     fnSource(questions, 'function paperSetMetadataFilters('),
@@ -36,10 +38,11 @@ function loadServerHelpers(rows) {
 }
 
 const rows = [
-  { paper: 'JEE MAINS', year: '2026', session: '24 JAN MORNING', coverage: 'PCM', klass: '11', chapter: 'Gravitation', concept: 'Orbits' },
-  { paper: 'JEE MAINS', year: '2026', session: '24 JAN EVENING', coverage: 'PCM', klass: '12', chapter: 'Optics', concept: 'Lenses' },
-  { paper: 'JEE MAINS', year: '2025', session: '', coverage: 'PCM', klass: '11', chapter: 'Kinematics', concept: '' },
+  { paper: 'JEE MAINS', year: '2026', session: '24 JAN MORNING', coverage: 'PCM', klass: '11', chapter: 'Gravitation', concept: 'Orbits', exams: ['JEE'] },
+  { paper: 'JEE MAINS', year: '2026', session: '24 JAN EVENING', coverage: 'PCM', klass: '12', chapter: 'Optics', concept: 'Lenses', exams: ['JEE'] },
+  { paper: 'JEE MAINS', year: '2025', session: '', coverage: 'PCM', klass: '11', chapter: 'Kinematics', concept: '', exams: ['JEE'] },
 ];
+const neetRow = { paper: 'NEET', year: '2025', session: 'Q1', coverage: 'PCB', klass: '12', chapter: 'Genetics', concept: 'DNA', exams: ['NEET'] };
 
 test('Previous Year paper options are listed per paper + year + session, with coverage', async () => {
   const { readPaperFacets } = loadServerHelpers(rows);
@@ -66,8 +69,26 @@ test('Selecting a session shows only that session', () => {
   assert.equal(matchesPaperSetMetadata(q('24 JAN EVENING'), noSession), true);
 });
 
-test('Dropdown text is "paper · year · session · coverage" and the selection carries the session', () => {
+test('Dropdown shows only the session and the selection carries paper, year and session', () => {
   assert.match(frontend, /option\.value=isPreviousYearSet\?JSON\.stringify\(\{paper,year,session\}\):paper;/);
-  assert.match(frontend, /\[paper,year&&!paper\.includes\(year\)\?year:'',session,coverage\]\.filter\(Boolean\)\.join\(' · '\)/);
+  assert.match(frontend, /:sessionCounts\[session\.toLowerCase\(\)\]>1\s*\?session\+' · '\+paperWithYear\s*:session;/);
   assert.match(frontend, /if\(selected\.paper&&typeof selected\.session==='string'\)params\.set\('paperSession',selected\.session\);/);
+});
+
+test('Paper list follows the selected exam type and year', async () => {
+  const { readPaperFacets } = loadServerHelpers([...rows, neetRow]);
+  const names = (facets) => Array.from(facets.papers, item => `${item.paper}|${item.year}|${item.session}`);
+  const all = await readPaperFacets('', 'previous_year', {});
+  assert.equal(all.papers.length, 4);
+  assert.deepEqual(names(await readPaperFacets('', 'previous_year', { exam: 'NEET' })), ['NEET|2025|Q1']);
+  assert.deepEqual(names(await readPaperFacets('', 'previous_year', { exam: 'JEE', year: '2026' })),
+    ['JEE MAINS|2026|24 JAN EVENING', 'JEE MAINS|2026|24 JAN MORNING']);
+  assert.deepEqual(names(await readPaperFacets('', 'previous_year', { exam: 'JEE', year: '2025' })), ['JEE MAINS|2025|']);
+  assert.deepEqual([...(await readPaperFacets('', 'previous_year', { exam: 'NEET' })).paperConcepts], ['DNA']);
+});
+
+test('Exam type is sent for paper sets, years follow it, and a new exam/year clears the paper', () => {
+  assert.match(frontend, /if\(facetExam\)params\.set\('exam',facetExam\);/);
+  assert.match(questions, /await readPreviousYearFacetYears\(subject, req\.query\.exam\)/);
+  assert.match(frontend, /\['fExam','fYear'\]\.forEach[\s\S]{0,300}paperSelect\.value='';/);
 });

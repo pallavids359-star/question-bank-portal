@@ -1389,14 +1389,16 @@ async function readFacetContributorUsers(){
 }
 // Distinct years of saved Previous Year questions, newest first (added).
 // Reads only the year column; a failure just leaves the Year dropdown empty.
-async function readPreviousYearFacetYears(subject) {
+async function readPreviousYearFacetYears(subject, exam) {
   try {
+    // Years follow the selected exam type (NEET also covers NEET/JEE, etc.).
+    const examValues = examFilterValues(exam);
     const years = new Set();
     for (const client of new Set(questionReadSourcesFor(subject, 'Full Syllabus'))) {
       for (let from = 0; ; from += FACET_PAGE_SIZE) {
         let query = client
           .from('questions')
-          .select('year')
+          .select(examValues.length ? 'year, exams' : 'year')
           .in('klass', ['Full Syllabus', 'Class Full Syllabus'])
           .eq('chapter', 'Previous Year Questions')
           .range(from, from + FACET_PAGE_SIZE - 1);
@@ -1404,6 +1406,7 @@ async function readPreviousYearFacetYears(subject) {
         const { data, error } = await query;
         if (error) throw error;
         (data || []).forEach(row => {
+          if (examValues.length && !(Array.isArray(row?.exams) ? row.exams : []).some(value => examValues.includes(String(value || '').trim()))) return;
           const year = String(row?.year || '').trim();
           if (/^\d{4}$/.test(year)) years.add(year);
         });
@@ -1432,7 +1435,7 @@ async function readPaperFacetRows(subject, questionSet) {
     for (let from = 0; ; from += PAGE) {
       let query = client
         .from('questions')
-        .select('id, subject, klass, chapter, source, year, solution_text')
+        .select('id, subject, klass, chapter, source, year, exams, solution_text')
         .in('klass', ['Full Syllabus', 'Class Full Syllabus'])
         .range(from, from + PAGE - 1);
       query = questionSet === 'previous_year'
@@ -1455,6 +1458,7 @@ async function readPaperFacetRows(subject, questionSet) {
           concept: String(metadata.concept || '').trim(),
           session: String(metadata.session || '').trim(),
           coverage: String(metadata.coverage || '').trim(),
+          exams: Array.isArray(row.exams) ? row.exams.map(value => String(value || '').trim()) : [],
         });
       });
       if (!data || data.length < PAGE) break;
@@ -1482,10 +1486,14 @@ async function readPaperFacets(subject, questionSet, params) {
     const paperYear = String(params.paperYear || '').trim();
     const paperSession = params.paperSession === undefined ? null : String(params.paperSession || '').trim().toLowerCase();
     const year = String(params.year || '').trim();
+    // Papers / concepts follow the selected exam type too.
+    const examValues = examFilterValues(params.exam);
+    const matchesExam = row => !examValues.length || (row.exams || []).some(value => examValues.includes(value));
 
     const papers = new Map();
     rows.forEach(row => {
       if (!row.paper) return;
+      if (!matchesExam(row)) return;
       if (questionSet === 'previous_year' && /^\d{4}$/.test(year) && row.year !== year) return;
       // Previous Year papers are listed per session / series too
       // (e.g. JEE MAINS · 2026 · 24 JAN MORNING · PCM).
@@ -1502,6 +1510,7 @@ async function readPaperFacets(subject, questionSet, params) {
     const concepts = new Set();
     rows.forEach(row => {
       if (!row.concept) return;
+      if (!matchesExam(row)) return;
       if (paper && row.paper !== paper) return;
       if (paperYear && row.year !== paperYear) return;
       if (paper && paperSession !== null && (row.session || '').toLowerCase() !== paperSession) return;
@@ -2212,7 +2221,7 @@ router.get('/facets', ...READ_ROLES, async (req, res) => {
       contributors,
 
       years: questionSet === 'previous_year'
-        ? await readPreviousYearFacetYears(subject)
+        ? await readPreviousYearFacetYears(subject, req.query.exam)
         : [],
 
       // Grand Test / Previous Year only (added): Paper dropdown values and
