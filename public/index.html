@@ -6948,9 +6948,15 @@ function renderFilterSubjects(){
       const paper=String(item?.paper||'').trim();
       if(!paper)return;
       const year=String(item?.year||'').trim();
+      const session=String(item?.session||'').trim();
+      const coverage=String(item?.coverage||'').trim();
       const option=document.createElement('option');
-      option.value=isPreviousYearSet?paper+'|'+year:paper;
-      option.textContent=isPreviousYearSet&&year&&!paper.includes(year)?paper+' '+year:paper;
+      // Previous Year: one option per paper + year + session, shown like the
+      // card line, e.g. "JEE MAINS · 2026 · 24 JAN MORNING · PCM".
+      option.value=isPreviousYearSet?JSON.stringify({paper,year,session}):paper;
+      option.textContent=isPreviousYearSet
+        ?[paper,year&&!paper.includes(year)?year:'',session,coverage].filter(Boolean).join(' · ')
+        :paper;
       values.push(option.value);
       fPaper.appendChild(option);
     });
@@ -7098,13 +7104,20 @@ if(savedFilterType) savedFilterType.addEventListener('change',()=>{questionPage=
   });
 })();
 
-// Selected paper as {paper, year}. Previous Year options carry "paper|year".
+// Selected paper as {paper, year, session}. Previous Year options carry
+// {"paper","year","session"} (older "paper|year" values still work).
 function selectedSavedPaper(){
   const questionSet=document.getElementById('fQuestionSet')?.value||'';
   if(!['grand_test','previous_year'].includes(questionSet))return {paper:'',year:''};
   const value=document.getElementById('fPaper')?.value||'';
   if(!value)return {paper:'',year:''};
   if(questionSet!=='previous_year')return {paper:value,year:''};
+  if(value.charAt(0)==='{'){
+    try{
+      const parsed=JSON.parse(value);
+      return {paper:String(parsed.paper||''),year:String(parsed.year||''),session:String(parsed.session||'')};
+    }catch(_){}
+  }
   const split=value.lastIndexOf('|');
   return split<0
     ? {paper:value,year:''}
@@ -7115,6 +7128,7 @@ function appendSelectedSavedPaper(params){
   const selected=selectedSavedPaper();
   if(selected.paper)params.set('paper',selected.paper);
   if(selected.year)params.set('paperYear',selected.year);
+  if(selected.paper&&typeof selected.session==='string')params.set('paperSession',selected.session);
 }
 if(savedFilterContributor) savedFilterContributor.addEventListener('change',()=>{questionPage=1;loadQuestions(1,true);});
 
@@ -7655,7 +7669,9 @@ function renderList(){
     const selectedPaper=selectedSavedPaper();
     const matchesPaper=!paperMeta
       ||((!selectedPaper.paper||paperMeta.paper===selectedPaper.paper)
-        &&(!selectedPaper.year||paperMeta.year===selectedPaper.year));
+        &&(!selectedPaper.year||paperMeta.year===selectedPaper.year)
+        &&(!selectedPaper.paper||typeof selectedPaper.session!=='string'
+          ||String(paperMeta.session||'').trim().toLowerCase()===selectedPaper.session.toLowerCase()));
     const qConcept=paperMeta?paperMeta.concept:q.topic;
     // Grand Test / Previous Year questions appear only when their set is
     // selected; chapter-wise (the default) never includes them.

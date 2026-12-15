@@ -1032,9 +1032,12 @@ function paperSetMetadataFilters(params) {
   // also live in the paper metadata (added).
   const paper = String(params.paper || '').trim();
   const paperYear = String(params.paperYear || '').trim();
+  // Previous Year session / series (e.g. "24 Jan Morning"). Only applied when
+  // the client sends it; an empty value means "the paper without a session".
+  const paperSession = params.paperSession === undefined ? null : String(params.paperSession || '').trim();
   const concept = String(params.concept || '').trim();
   if (!klass && !chapters.length && !paper && !concept) return null;
-  return { klass, chapters: new Set(chapters), paper, paperYear, concept };
+  return { klass, chapters: new Set(chapters), paper, paperYear, paperSession, concept };
 }
 
 function paperMetadataOf(question) {
@@ -1050,6 +1053,8 @@ function matchesPaperSetMetadata(question, filters) {
   if (filters.chapters.size && !filters.chapters.has(chapter)) return false;
   if (filters.paper && String(metadata.paper || question?.source || '').trim() !== filters.paper) return false;
   if (filters.paperYear && String(metadata.year || question?.year || '').trim() !== filters.paperYear) return false;
+  if (filters.paper && filters.paperSession !== null && filters.paperSession !== undefined
+    && String(metadata.session || '').trim().toLowerCase() !== filters.paperSession.toLowerCase()) return false;
   if (filters.concept && String(metadata.concept || '').trim() !== filters.concept) return false;
   return true;
 }
@@ -1448,6 +1453,8 @@ async function readPaperFacetRows(subject, questionSet) {
           klass: String(metadata.klass || '').replace(/^class\s*/i, '').trim(),
           chapter: String(metadata.chapter || '').trim(),
           concept: String(metadata.concept || '').trim(),
+          session: String(metadata.session || '').trim(),
+          coverage: String(metadata.coverage || '').trim(),
         });
       });
       if (!data || data.length < PAGE) break;
@@ -1473,14 +1480,23 @@ async function readPaperFacets(subject, questionSet, params) {
     ]));
     const paper = String(params.paper || '').trim();
     const paperYear = String(params.paperYear || '').trim();
+    const paperSession = params.paperSession === undefined ? null : String(params.paperSession || '').trim().toLowerCase();
     const year = String(params.year || '').trim();
 
     const papers = new Map();
     rows.forEach(row => {
       if (!row.paper) return;
       if (questionSet === 'previous_year' && /^\d{4}$/.test(year) && row.year !== year) return;
-      const key = `${row.paper}|${questionSet === 'previous_year' ? row.year : ''}`;
-      if (!papers.has(key)) papers.set(key, { paper: row.paper, year: questionSet === 'previous_year' ? row.year : '' });
+      // Previous Year papers are listed per session / series too
+      // (e.g. JEE MAINS · 2026 · 24 JAN MORNING · PCM).
+      const isPyq = questionSet === 'previous_year';
+      const session = isPyq ? (row.session || '') : '';
+      const key = `${row.paper}|${isPyq ? row.year : ''}|${session.toLowerCase()}`;
+      if (!papers.has(key)) {
+        papers.set(key, { paper: row.paper, year: isPyq ? row.year : '', session, coverage: isPyq ? (row.coverage || '') : '' });
+      } else if (isPyq && !papers.get(key).coverage && row.coverage) {
+        papers.get(key).coverage = row.coverage;
+      }
     });
 
     const concepts = new Set();
@@ -1488,6 +1504,7 @@ async function readPaperFacets(subject, questionSet, params) {
       if (!row.concept) return;
       if (paper && row.paper !== paper) return;
       if (paperYear && row.year !== paperYear) return;
+      if (paper && paperSession !== null && (row.session || '').toLowerCase() !== paperSession) return;
       if (klass && row.klass !== klass) return;
       if (chapters.size && !chapters.has(row.chapter)) return;
       concepts.add(row.concept);
@@ -1497,7 +1514,7 @@ async function readPaperFacets(subject, questionSet, params) {
       papers: [...papers.values()].sort((a, b) =>
         questionSet === 'grand_test'
           ? (paperSortKey(a.paper) - paperSortKey(b.paper)) || a.paper.localeCompare(b.paper)
-          : (b.year.localeCompare(a.year) || a.paper.localeCompare(b.paper))
+          : (b.year.localeCompare(a.year) || a.paper.localeCompare(b.paper) || (a.session || '').localeCompare(b.session || ''))
       ),
       paperConcepts: [...concepts].sort((a, b) => a.localeCompare(b)),
     };
