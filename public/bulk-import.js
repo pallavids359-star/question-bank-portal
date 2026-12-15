@@ -2808,6 +2808,15 @@ Solution: Electromagnetic waves self-propagate through electric and magnetic fie
     if (!modal) return;
 
     const qType = q.qType || 'mcq_single';
+    // Make sure the dropdown can show this question's type; a type with no
+    // matching option would otherwise display blank and be saved as blank.
+    const qTypeSelect = document.getElementById('bqEditQType');
+    if (qTypeSelect && !Array.from(qTypeSelect.options).some(opt => opt.value === qType)) {
+      const extra = document.createElement('option');
+      extra.value = qType;
+      extra.textContent = QTYPE_LABELS[qType] || qType.replace(/_/g, ' ').replace(/\b\w/g, ch => ch.toUpperCase());
+      qTypeSelect.appendChild(extra);
+    }
     setVal('bqEditQType', qType);
     setVal('bqEditConcept', q.concept || q.topic || '');
     setVal('bqEditDifficulty', q.difficulty || 'Medium');
@@ -2893,7 +2902,7 @@ Solution: Electromagnetic waves self-propagate through electric and magnetic fie
     clearTimeout(state.debounceTimer);
     state.debounceTimer = null;
     const q = state.parsedQuestions[idx];
-    const newType = gVal('bqEditQType');
+    const newType = gVal('bqEditQType') || state.parsedQuestions[idx]?.qType || 'mcq_single';
     q.qType = newType;
     q.concept = gVal('bqEditConcept');
     q.topic = q.concept;
