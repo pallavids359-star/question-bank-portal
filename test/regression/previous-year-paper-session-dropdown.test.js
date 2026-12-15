@@ -92,3 +92,8 @@ test('Exam type is sent for paper sets, years follow it, and a new exam/year cle
   assert.match(questions, /await readPreviousYearFacetYears\(subject, req\.query\.exam\)/);
   assert.match(frontend, /\['fExam','fYear'\]\.forEach[\s\S]{0,300}paperSelect\.value='';/);
 });
+
+test('Saved Questions filters are in the order Exam Type -> Year -> Paper', () => {
+  const order = ['id="fQuestionSet"', 'id="fExam"', 'id="fYear"', 'id="fPaper"', 'id="fSubject"'].map(id => frontend.indexOf(id));
+  assert.ok(order.every((pos, i) => pos > 0 && (i === 0 || pos > order[i - 1])), JSON.stringify(order));
+});
