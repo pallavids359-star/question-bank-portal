@@ -42,6 +42,15 @@
   filterStatus: '',
   filterDup: '',
   editingIndex: null,
+  // Changes every time the edit popup opens or closes, so an image that
+  // finishes uploading late is never added to a different question.
+  editSession: 0,
+  pendingEditImages: 0,
+  matchEdit: null,
+  // Keep the preview list where it is when cards are redrawn.
+  cardFilterKey: '',
+  resetCardScroll: false,
+  forgetEdits: false,
 
   // Prevent duplicate event listeners
   initialized: false,
@@ -1565,6 +1574,8 @@ if (mode === 'col1') {
       const qType = detectBlockType(block);
       const parser = ParserRegistry.get(qType);
       const question = parser.parse(block, meta);
+      // Exact LaTeX of this question: tells an edited question from untouched ones.
+      question.rawKey = block.lines.map(line => line.text).join('\n');
       if (meta.isPaperSet) {
         // Grand Test papers carry no year; Previous Year papers keep the @year header.
         const paperYear = meta.isPreviousYear ? (meta.pyqYear || grandTestHeader.year) : '';
@@ -1982,6 +1993,100 @@ async function checkPreviousImports(questions, requestId) {
     console.error('[BULK] Duplicate check failed:', error);
   }
 }
+  // ── KEEP EDITS WHEN THE LATEX CHANGES (added) ─────────────────────
+  // The whole paper is parsed again after a LaTeX change. Questions whose own
+  // LaTeX did not change keep everything done on their card (popup edits,
+  // images, Select, collapse, duplicate choice). In the changed question the
+  // new LaTeX wins only for the parts that were changed there.
+  const CARD_EDIT_FIELDS = ['qType', 'concept', 'topic', 'difficulty', 'solutionText', 'question',
+    'optA', 'optB', 'optC', 'optD', 'answer', 'numAnswer', 'assertion', 'reason',
+    'columnA', 'columnB', 'matchOptions'];
+
+  function isMatchType(type) {
+    return type === 'match' || type === 'matrix';
+  }
+  function matchStem(text) {
+    return String(text || '').split(/(?:^|\n\s*\n)\*\*Column\s+(?:I|A)\*\*/i)[0].trim();
+  }
+  function composeMatchQuestion(stem, columnA, columnB) {
+    if (!columnA.length && !columnB.length) return stem;
+    return stem + '\n\n**Column I**\n' + columnA.join('\n') + '\n\n**Column II**\n' + columnB.join('\n');
+  }
+  function snapshotCard(q) {
+    const copy = {};
+    CARD_EDIT_FIELDS.forEach(field => { copy[field] = JSON.stringify(q[field] ?? null); });
+    return copy;
+  }
+  function recordCardEdits(q, before) {
+    const edits = q.userEdits || {};
+    const after = snapshotCard(q);
+    CARD_EDIT_FIELDS.forEach(field => {
+      if (before[field] === after[field]) return;
+      edits[field] = { base: edits[field] ? edits[field].base : before[field], value: after[field] };
+    });
+    q.userEdits = edits;
+  }
+  function comparableField(field, json) {
+    return field === 'question' ? matchStem(JSON.parse(json)) : json;
+  }
+  function carryCard(from, to) {
+    to.ignored = from.ignored;
+    to.collapsed = from.collapsed;
+    const parsed = snapshotCard(to);
+    const kept = {};
+    Object.entries(from.userEdits || {}).forEach(([field, edit]) => {
+      if (comparableField(field, parsed[field]) !== comparableField(field, edit.base)) return;
+      to[field] = JSON.parse(edit.value);
+      kept[field] = { base: parsed[field], value: edit.value };
+    });
+    if (Object.keys(kept).length) {
+      to.userEdits = kept;
+      if (isMatchType(to.qType) && ((to.columnA || []).length || (to.columnB || []).length)) {
+        to.question = composeMatchQuestion(matchStem(to.question), to.columnA || [], to.columnB || []);
+      } else if (to.qType === 'assertion_reason' && to.assertion) {
+        to.question = 'Assertion: ' + to.assertion + '\nReason: ' + to.reason;
+      }
+    }
+    if (from.subject === to.subject && from.klass === to.klass) {
+      to.dupAction = from.dupAction;
+      if (from.dupAction === 'overwrite' || to.userEdits) {
+        to.existingId = from.existingId;
+        to.overwriteId = from.overwriteId;
+      }
+    }
+  }
+  // Returns how many questions were recognised from the previous parse.
+  function carryOverCards(previous, questions) {
+    const byKey = new Map();
+    previous.forEach((q, i) => {
+      if (!byKey.has(q.rawKey)) byKey.set(q.rawKey, []);
+      byKey.get(q.rawKey).push(i);
+    });
+    const source = questions.map(q => {
+      const matches = byKey.get(q.rawKey);
+      return matches && matches.length ? matches.shift() : -1;
+    });
+    // Changed questions: pair them by position between unchanged neighbours.
+    for (let i = 0; i < source.length; i++) {
+      if (source[i] !== -1) continue;
+      let end = i;
+      while (end < source.length && source[end] === -1) end++;
+      const from = i > 0 ? source[i - 1] + 1 : 0;
+      const to = end < source.length ? source[end] : previous.length;
+      if (to - from === end - i) {
+        for (let k = i; k < end; k++) source[k] = from + (k - i);
+      }
+      i = end;
+    }
+    const used = new Set();
+    source.forEach((from, i) => {
+      if (from === -1 || used.has(from)) return;
+      used.add(from);
+      carryCard(previous[from], questions[i]);
+    });
+    return used.size;
+  }
+
   // ── RENDER ENGINE ──────────────────────────────────────────────────
   function autoWrapStandaloneLatex(text) {
     if (!text) return '';
@@ -2319,6 +2424,20 @@ async function checkPreviousImports(questions, requestId) {
     const container = document.getElementById('bqCardsContainer') || document.getElementById('bulkCardsContainer');
     if (!container) return;
     const filtered = getFiltered();
+    // Redraws keep the list where the user left it: remember the first
+    // visible card and put it back at the same height. A new filter or a
+    // different paper starts from the top.
+    const filterKey = [state.filterSearch, state.filterType, state.filterDiff, state.filterStatus, state.filterDup].join('|');
+    const keepScroll = !state.resetCardScroll && filterKey === state.cardFilterKey && container.scrollTop > 0;
+    state.cardFilterKey = filterKey;
+    state.resetCardScroll = false;
+    const previousScroll = keepScroll ? container.scrollTop : 0;
+    const viewTop = keepScroll ? container.getBoundingClientRect().top : 0;
+    const anchor = keepScroll
+      ? Array.from(container.children).find(el => /^bqCard_\d+$/.test(el.id) && el.getBoundingClientRect().bottom > viewTop)
+      : null;
+    const anchorIndex = anchor ? Number(anchor.id.slice(7)) : -1;
+    const anchorOffset = anchor ? anchor.getBoundingClientRect().top - viewTop : 0;
     if (filtered.length === 0) {
       container.innerHTML = '<div class="bq-empty"><div class="bq-empty-icon">📭</div><div class="bq-empty-text">' +
         (state.parsedQuestions.length === 0 ? 'Paste questions in the editor to parse and preview.' : 'No questions match the selected filters.') +
@@ -2347,7 +2466,16 @@ async function checkPreviousImports(questions, requestId) {
     };
 
     container.innerHTML = '';
-    drawUntil(Math.min(FIRST_BATCH, filtered.length));
+    const anchorPosition = anchorIndex >= 0 ? filtered.indexOf(state.parsedQuestions[anchorIndex]) : -1;
+    const firstDraw = !keepScroll ? FIRST_BATCH : anchorPosition >= 0 ? anchorPosition + FIRST_BATCH : filtered.length;
+    drawUntil(Math.min(firstDraw, filtered.length));
+    if (keepScroll) {
+      container.scrollTop = previousScroll;
+      const card = anchorPosition >= 0 ? document.getElementById('bqCard_' + anchorIndex) : null;
+      if (card) container.scrollTop += card.getBoundingClientRect().top - viewTop - anchorOffset;
+    } else {
+      container.scrollTop = 0;
+    }
     state.finishCardRender = () => {
       if (token !== state.renderToken) return;
       drawUntil(filtered.length);
@@ -2451,6 +2579,9 @@ async function checkPreviousImports(questions, requestId) {
     renderGrandTestPaperName();
 
     const questions = parseText(text);
+    const recognised = state.forgetEdits ? 0 : carryOverCards(state.parsedQuestions, questions);
+    state.forgetEdits = false;
+    if (!recognised) state.resetCardScroll = true;
     validateAll(questions);
     checkDuplicates(
   questions
@@ -2652,6 +2783,7 @@ function scheduleHistorySave() {
     const ta = document.getElementById('bqTextarea') || document.getElementById('bulkEditorTextarea');
     if (ta) {
       ta.value = '';
+      state.forgetEdits = true;
       pushHistory('');
       scheduleReparse();
     }
@@ -2805,9 +2937,91 @@ Solution: Electromagnetic waves self-propagate through electric and magnetic fie
     const ta = document.getElementById('bqTextarea') || document.getElementById('bulkEditorTextarea');
     if (ta) {
       ta.value = sample;
+      state.forgetEdits = true;
       pushHistory(sample);
       scheduleReparse();
     }
+  }
+
+  // ── MATCH COLUMNS IN THE EDIT POPUP (added) ───────────────────────
+  // Match / Matrix questions are edited as Column A and Column B rows, each
+  // with its own image button, instead of one long question text.
+  function addMatchEditRow(side, value, label) {
+    const list = document.getElementById('bqEditCol' + side + 'Rows');
+    if (!list) return;
+    const n = list.children.length;
+    const id = 'bqEditCol' + side + '_' + n;
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'margin-bottom:6px;';
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;align-items:center;gap:6px;';
+    const tag = document.createElement('span');
+    tag.style.cssText = 'font-size:11px;color:#8f9bba;min-width:22px;';
+    tag.textContent = '(' + (label || (side === 'A' ? n + 1 : String.fromCharCode(97 + n))) + ')';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.id = id;
+    input.value = value || '';
+    input.style.cssText = 'background:#1c2230;color:#fff;border:1px solid #2e364a;border-radius:6px;padding:6px 10px;flex:1;min-width:0;font-size:12px;';
+    const attach = document.createElement('button');
+    attach.type = 'button';
+    attach.className = 'bq-img-attach-btn';
+    attach.dataset.bqTarget = id;
+    attach.title = 'Attach Image to Column ' + side + ' row ' + (n + 1);
+    attach.textContent = '📷';
+    row.append(tag, input, attach);
+    const preview = document.createElement('div');
+    preview.id = id + 'ImgPreview';
+    preview.style.cssText = 'margin:4px 0 0 28px;display:flex;flex-wrap:wrap;gap:4px;';
+    wrap.append(row, preview);
+    list.appendChild(wrap);
+  }
+
+  function readMatchEditRows(side) {
+    const list = document.getElementById('bqEditCol' + side + 'Rows');
+    return list ? Array.from(list.querySelectorAll('input')).map(input => input.value.trim()).filter(Boolean) : [];
+  }
+
+  function showMatchEditor(q) {
+    const block = document.getElementById('bqEditMatchBlock');
+    if (!block) return;
+    const shown = {};
+    [['A', 'left', q.columnA], ['B', 'right', q.columnB]].forEach(([side, labelType, raw]) => {
+      const rebuilt = window.QPMatchDisplay
+        ? window.QPMatchDisplay.reconstructEntries(q, labelType, raw || [])
+        : { entries: raw || [], labels: [] };
+      document.getElementById('bqEditCol' + side + 'Rows').innerHTML = '';
+      rebuilt.entries.forEach((value, i) => addMatchEditRow(side, value, rebuilt.labels[i]));
+      while (document.getElementById('bqEditCol' + side + 'Rows').children.length < (rebuilt.entries.length || 4)) addMatchEditRow(side, '');
+      shown[side] = JSON.stringify(readMatchEditRows(side));
+    });
+    block.style.display = 'grid';
+    setVal('bqEditQuestion', matchStem(gVal('bqEditQuestion')));
+    state.matchEdit = { shown };
+  }
+
+  function hideMatchEditor() {
+    const block = document.getElementById('bqEditMatchBlock');
+    if (block) block.style.display = 'none';
+    ['A', 'B'].forEach(side => {
+      const list = document.getElementById('bqEditCol' + side + 'Rows');
+      if (list) list.innerHTML = '';
+    });
+    state.matchEdit = null;
+  }
+
+  // Question Type changed inside the popup: show or hide the columns.
+  function onEditTypeChange() {
+    const q = state.parsedQuestions[state.editingIndex];
+    if (!q) return;
+    const wantsColumns = isMatchType(gVal('bqEditQType'));
+    if (wantsColumns && !state.matchEdit) {
+      showMatchEditor(q);
+    } else if (!wantsColumns && state.matchEdit) {
+      setVal('bqEditQuestion', composeMatchQuestion(gVal('bqEditQuestion'), readMatchEditRows('A'), readMatchEditRows('B')));
+      hideMatchEditor();
+    }
+    if (typeof window.bqSyncImagePreviews === 'function') window.bqSyncImagePreviews();
   }
 
   function openCardEditor(idx) {
@@ -2823,6 +3037,16 @@ Solution: Electromagnetic waves self-propagate through electric and magnetic fie
 
     const modal = document.getElementById('bqEditModal') || document.getElementById('bulkEditModal');
     if (!modal) return;
+
+    state.editSession++;
+    state.pendingEditImages = 0;
+    // Start from this question's own values only, so nothing typed or
+    // attached for the previously edited question is left in the popup.
+    hideMatchEditor();
+    setVal('bqEditAssertion', q.assertion || '');
+    setVal('bqEditReason', q.reason || '');
+    setVal('bqEditQuestion', q.question || '');
+    ['A', 'B', 'C', 'D'].forEach(letter => setVal('bqEditOpt' + letter, q['opt' + letter] || ''));
 
     const qType = q.qType || 'mcq_single';
     // Make sure the dropdown can show this question's type; a type with no
@@ -2893,9 +3117,17 @@ Solution: Electromagnetic waves self-propagate through electric and magnetic fie
       setVal('bqEditOptC', q.optC || '');
       setVal('bqEditOptD', q.optD || '');
       setVal('bqEditAnswer', q.answer || 'A');
+      if (isMatchType(qType)) {
+        // Option combinations of match questions are kept in matchOptions.
+        ['A', 'B', 'C', 'D'].forEach(letter => setVal('bqEditOpt' + letter,
+          window.QPMatchDisplay ? window.QPMatchDisplay.optionFor(q, letter) : (q['opt' + letter] || '')));
+        showMatchEditor(q);
+      }
     }
 
     setVal('bqEditSolution', q.solutionText || '');
+    // Show only the images that belong to this question.
+    if (typeof window.bqSyncImagePreviews === 'function') window.bqSyncImagePreviews();
 
     modal.style.display = 'flex';
     modal.classList.add('open');
@@ -2906,8 +3138,12 @@ Solution: Electromagnetic waves self-propagate through electric and magnetic fie
     if (modal) {
       modal.style.display = 'none';
       modal.classList.remove('open');
+      modal.querySelectorAll('[id$="ImgPreview"]').forEach(el => { el.innerHTML = ''; });
     }
     state.editingIndex = null;
+    state.editSession++;
+    state.pendingEditImages = 0;
+    hideMatchEditor();
   }
 
   function saveCardEditor() {
@@ -2916,9 +3152,14 @@ Solution: Electromagnetic waves self-propagate through electric and magnetic fie
       closeCardEditor();
       return;
     }
+    if (state.pendingEditImages > 0) {
+      if (typeof showToast === 'function') showToast('Image is still uploading. Please save again in a moment.', true);
+      return;
+    }
     clearTimeout(state.debounceTimer);
     state.debounceTimer = null;
     const q = state.parsedQuestions[idx];
+    const beforeEdit = snapshotCard(q);
     const newType = gVal('bqEditQType') || state.parsedQuestions[idx]?.qType || 'mcq_single';
     q.qType = newType;
     q.concept = gVal('bqEditConcept');
@@ -2941,6 +3182,22 @@ Solution: Electromagnetic waves self-propagate through electric and magnetic fie
       q.numAnswer = gVal('bqEditAnswer');
       q.answer = q.numAnswer;
       q.optA = ''; q.optB = ''; q.optC = ''; q.optD = '';
+    } else if (state.matchEdit) {
+      // Rows are written back only when changed; the text copy of the columns
+      // inside the question is kept in step with them.
+      ['A', 'B'].forEach(side => {
+        const rows = readMatchEditRows(side);
+        if (JSON.stringify(rows) !== state.matchEdit.shown[side]) q['column' + side] = rows;
+      });
+      q.question = composeMatchQuestion(gVal('bqEditQuestion'), q.columnA || [], q.columnB || []);
+      ['A', 'B', 'C', 'D'].forEach(letter => {
+        const value = gVal('bqEditOpt' + letter);
+        const current = window.QPMatchDisplay ? window.QPMatchDisplay.optionFor(q, letter) : (q['opt' + letter] || '');
+        if (value === String(current).trim()) return;
+        q.matchOptions = { ...(q.matchOptions || {}), [letter]: value };
+        q['opt' + letter] = value;
+      });
+      q.answer = gVal('bqEditAnswer');
     } else {
       q.question = gVal('bqEditQuestion');
       q.optA = gVal('bqEditOptA');
@@ -2949,6 +3206,8 @@ Solution: Electromagnetic waves self-propagate through electric and magnetic fie
       q.optD = gVal('bqEditOptD');
       q.answer = gVal('bqEditAnswer');
     }
+
+    recordCardEdits(q, beforeEdit);
 
     validateAll(state.parsedQuestions);
     checkDuplicates(state.parsedQuestions);
@@ -3490,6 +3749,8 @@ if (ta) {
     if (conceptFilter) conceptFilter.addEventListener('change', (e) => { state.filterSearch = e.target.value; renderCards(); });
     if (chapterSelect) chapterSelect.addEventListener('change', runParse);
     if (classSelect) classSelect.addEventListener('change', runParse);
+    const editTypeSelect = document.getElementById('bqEditQType');
+    if (editTypeSelect) editTypeSelect.addEventListener('change', onEditTypeChange);
   }
 
   const _global = typeof window !== 'undefined' ? window : globalThis;
@@ -3505,6 +3766,18 @@ if (ta) {
     openCardEditor,
     closeCardEditor,
     saveCardEditor,
+    addMatchEditRow: side => addMatchEditRow(side, ''),
+    // Image uploads in the edit popup: begin returns the open popup's id, and
+    // end says whether that same popup is still open.
+    beginEditImage: () => {
+      state.pendingEditImages++;
+      return state.editSession;
+    },
+    endEditImage: session => {
+      if (session !== state.editSession) return false;
+      state.pendingEditImages = Math.max(0, state.pendingEditImages - 1);
+      return true;
+    },
     clearEditor,
     restoreSample,
     toggleWordWrap,

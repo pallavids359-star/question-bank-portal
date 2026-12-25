@@ -2205,6 +2205,24 @@ Solution: Zn loses two 4s electrons and forms configuration [Ar]3d10..." style="
             <div id="bqEditQuestionImgPreview" style="margin-top:6px;display:flex;flex-wrap:wrap;gap:6px;"></div>
           </div>
 
+          <!-- Match / Matrix columns, one row per item with its own image button -->
+          <div id="bqEditMatchBlock" style="display:none;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:12px;">
+            <div>
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+                <label style="font-size:11px;color:#8f9bba;">Column A</label>
+                <button type="button" class="bq-tool-btn" onclick="window.BulkModule.addMatchEditRow('A')">+ Row</button>
+              </div>
+              <div id="bqEditColARows"></div>
+            </div>
+            <div>
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+                <label style="font-size:11px;color:#8f9bba;">Column B</label>
+                <button type="button" class="bq-tool-btn" onclick="window.BulkModule.addMatchEditRow('B')">+ Row</button>
+              </div>
+              <div id="bqEditColBRows"></div>
+            </div>
+          </div>
+
           <!-- Options Grid with Image Attach (Hidden for Numerical & Integer questions) -->
           <div id="bqEditOptionsBlock" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px;">
             <div class="form-group" style="margin:0;">
@@ -9515,7 +9533,7 @@ window.showPage             = showPage;
 window.Auth                 = Auth;   // useful for console debugging
 window.QP                   = QP;     // already assigned above
 </script>
-<script src="bulk-import.js?v=4.7"></script>
+<script src="bulk-import.js?v=4.8"></script>
 <script>
 /* ================================================================
    IMAGE ATTACH BUTTON HANDLERS
@@ -9587,6 +9605,17 @@ window.QP                   = QP;     // already assigned above
     preview.appendChild(chip);
   }
 
+  // Rebuild every preview in the edit popup from the images that are really
+  // in its fields, so a preview always belongs to the open question.
+  window.bqSyncImagePreviews = function() {
+    document.querySelectorAll('#bqEditModal [id$="ImgPreview"]').forEach(preview => {
+      preview.innerHTML = '';
+      const field = document.getElementById(_bqTargetId(preview.id));
+      const images = String(field?.value || '').match(/\{\{IMG::[^}]+\}\}/g) || [];
+      images.forEach(marker => bqShowImgPreview(preview.id, marker.slice(7, -2)));
+    });
+  };
+
   function _bqTargetId(previewId) {
     // Preview id is like "bqEditQuestionImgPreview" → field is "bqEditQuestion"
     return previewId.replace('ImgPreview', '');
@@ -9600,6 +9629,7 @@ window.QP                   = QP;     // already assigned above
       const file = bqInput.files && bqInput.files[0];
       if (!file || !_bqTarget) return;
       const targetId = _bqTarget;
+      const editSession = window.BulkModule?.beginEditImage?.();
 
       // Read and compress the image
       const reader = new FileReader();
@@ -9616,6 +9646,8 @@ window.QP                   = QP;     // already assigned above
           meta?.subject || '',
           meta?.klass || ''
         );
+        // Popup closed or moved to another question while uploading.
+        if (window.BulkModule?.endEditImage && !window.BulkModule.endEditImage(editSession)) return;
 
         // Append {{IMG::url}} marker to the field value
         const field = document.getElementById(targetId);
@@ -9632,6 +9664,7 @@ window.QP                   = QP;     // already assigned above
 
         if (typeof showToast === 'function') showToast('📷 Image attached!');
       };
+      reader.onerror = () => window.BulkModule?.endEditImage?.(editSession);
       reader.readAsDataURL(file);
       bqInput.value = '';
       _bqTarget = null;
@@ -9706,7 +9739,9 @@ window.QP                   = QP;     // already assigned above
     const file = imageItem.getAsFile();
     if (!file) return;
 
+    const editSession = isBulkEditModalField ? window.BulkModule?.beginEditImage?.() : null;
     const reader = new FileReader();
+    if (isBulkEditModalField) reader.onerror = () => window.BulkModule?.endEditImage?.(editSession);
     reader.onload = async (ev) => {
       const dataUrl = ev.target.result;
       const compressed = await compressImage(dataUrl);
@@ -9716,6 +9751,8 @@ window.QP                   = QP;     // already assigned above
         meta?.subject || '',
         meta?.klass || ''
       );
+      // Popup closed or moved to another question while uploading.
+      if (isBulkEditModalField && window.BulkModule?.endEditImage && !window.BulkModule.endEditImage(editSession)) return;
       const marker = '{{IMG::' + storedImage + '}}';
 
       // Insert {{IMG::...}} marker at current cursor position in field
