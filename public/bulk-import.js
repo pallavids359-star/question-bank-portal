@@ -30,8 +30,10 @@
   // never saves them twice (and a Grand Test keeps the same GT name).
   partiallySaved: new Map(), // question identity -> how many copies were saved
   partialGrandTestPaper: '',
-  // Grand Test papers are named automatically (GT1, GT2…) by the server.
+  // Grand Test papers are named automatically by the server, numbered
+  // separately per exam type (NEET GT1, JEE GT1, KCET GT1…).
   autoGrandTestPaper: '',
+  autoGrandTestPaperExam: '',
   autoGrandTestPaperLoad: null,
   wordWrap: true,
   filterSearch: '',
@@ -212,7 +214,19 @@
 
   // ── AUTOMATIC GRAND TEST PAPER NAME (added) ──────────────────────
   // Grand Test papers are not named in the LaTeX: the server returns the
-  // next unique name (GT1, GT2, GT3…). Previous Year papers keep @paper/@year.
+  // next unique name for the selected exam type (NEET GT1, JEE GT1…).
+  // Previous Year papers keep @paper/@year.
+  // A name assigned for one exam type is dropped when another is selected.
+  function syncGrandTestPaperExam() {
+    const exam = val('bqMetaExam') || 'NEET';
+    if (state.autoGrandTestPaperExam !== exam) {
+      state.autoGrandTestPaperExam = exam;
+      state.autoGrandTestPaper = '';
+      state.autoGrandTestPaperLoad = null;
+    }
+    return exam;
+  }
+
   function renderGrandTestPaperName() {
     const el = document.getElementById('bqGrandTestPaperName');
     if (!el) return;
@@ -224,13 +238,15 @@
   }
 
   async function fetchGrandTestPaperName(force) {
+    const exam = syncGrandTestPaperExam();
     if (!force && state.autoGrandTestPaper) return state.autoGrandTestPaper;
     if (!force && state.autoGrandTestPaperLoad) return state.autoGrandTestPaperLoad;
     const load = (async () => {
-      const result = await apiReq('/api/questions/grand-test/next-paper');
+      const result = await apiReq('/api/questions/grand-test/next-paper?exam=' + encodeURIComponent(exam));
       const paper = String(result?.paper || '').trim();
-      if (!/^GT\d+$/.test(paper)) throw new Error('Could not assign a Grand Test paper name.');
-      state.autoGrandTestPaper = paper;
+      if (!/^(NEET|JEE|KCET) GT\d+$/.test(paper)) throw new Error('Could not assign a Grand Test paper name.');
+      // Ignore a late answer for an exam type that is no longer selected.
+      if (state.autoGrandTestPaperExam === exam) state.autoGrandTestPaper = paper;
       return paper;
     })();
     state.autoGrandTestPaperLoad = load;
@@ -2413,6 +2429,7 @@ async function checkPreviousImports(questions, requestId) {
     const ta = document.getElementById('bqTextarea') || document.getElementById('bulkEditorTextarea');
     if (!ta) return;
     const text = ta.value;
+    if (val('bqImportMode') === 'grand_test') syncGrandTestPaperExam();
     renderGrandTestPaperName();
     if (!text.trim()) {
       state.duplicateRequestId++;

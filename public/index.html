@@ -2026,7 +2026,7 @@ img,svg,canvas{max-width:100%;}
             </div>
           </div>
           <div id="bqGrandTestHint" style="display:none;margin-top:10px;font-size:11px;color:#8f9bba;">
-            <span id="bqGrandTestHintGT">Grand Test paper names are assigned automatically (GT1, GT2, GT3…), so no <code>@paper</code> line is needed. Add <code>@subject:</code>, <code>@class:</code> (11 or 12), <code>@chapter:</code> and <code>@concept:</code> (NCERT concept) to every question, plus optional <code>@type:</code> and <code>@difficulty:</code>.</span>
+            <span id="bqGrandTestHintGT">Grand Test paper names are assigned automatically for each exam type (NEET GT1, JEE GT1, KCET GT1…), so no <code>@paper</code> line is needed. Add <code>@subject:</code>, <code>@class:</code> (11 or 12), <code>@chapter:</code> and <code>@concept:</code> (NCERT concept) to every question, plus optional <code>@type:</code> and <code>@difficulty:</code>.</span>
             <span id="bqGrandTestHintPYQ">Fill in Paper Name, Year and Session (JEE) / Series (NEET, KCET) above, or add <code>@paper: NEET</code>, <code>@year: 2024</code> and <code>@series: Q1</code> once at the top. The boxes win when both are given. Add <code>@class:</code> (11 or 12) and <code>@chapter:</code> to every question. For PCMB, PCM or PCB papers, add <code>@subject:</code> to every question.</span>
           </div>
           <div id="bqGrandTestPaperName" style="display:none;margin-top:8px;font-size:12px;font-weight:700;color:var(--gold);"></div>
@@ -2909,7 +2909,7 @@ const BULK_IMPORT_VIEWS = {
   pageBulkImportGT: {
     mode: 'grand_test',
     title: 'Grand Test Paper Import',
-    desc: 'Import a complete Grand Test paper. Paper names (GT1, GT2…) are assigned automatically and the paper is checked as a whole for duplicates.',
+    desc: 'Import a complete Grand Test paper. Paper names (NEET GT1, JEE GT1, KCET GT1…) are assigned automatically and the paper is checked as a whole for duplicates.',
   },
 };
 
@@ -9510,7 +9510,7 @@ window.showPage             = showPage;
 window.Auth                 = Auth;   // useful for console debugging
 window.QP                   = QP;     // already assigned above
 </script>
-<script src="bulk-import.js?v=4.6"></script>
+<script src="bulk-import.js?v=4.7"></script>
 <script>
 /* ================================================================
    IMAGE ATTACH BUTTON HANDLERS

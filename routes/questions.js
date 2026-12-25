@@ -1060,13 +1060,15 @@ function matchesPaperSetMetadata(question, filters) {
 }
 
 // ── Grand Test paper names (added) ──────────────────────────────────────
-// Grand Test papers are named GT1, GT2, GT3… automatically. The next number
-// is one more than both the number of distinct Grand Test papers and the
-// highest existing GT number, so a name is never reused (even after deletes
+// Grand Test papers are named automatically and numbered separately for each
+// exam type: NEET GT1, NEET GT2… / JEE GT1… / KCET GT1…. The next number is
+// one more than both the number of that exam's distinct Grand Test papers and
+// its highest existing GT number, so a name is never reused (even after deletes
 // or alongside older papers with custom names such as "ReNEET").
-const GT_PAPER_NAME_RE = /^GT\s*(\d+)$/i;
+const GT_PAPER_NAME_RE = /^(?:(?:NEET|JEE|KCET)\s+)?GT\s*(\d+)$/i;
+const GT_PAPER_EXAMS = ['NEET', 'JEE', 'KCET'];
 
-async function readGrandTestPaperNames() {
+async function readGrandTestPaperNames(exam) {
   const names = new Set();
   const PAGE = 1000;
   for (let from = 0; ; from += PAGE) {
@@ -1075,6 +1077,7 @@ async function readGrandTestPaperNames() {
       .select('source')
       .in('klass', ['Full Syllabus', 'Class Full Syllabus'])
       .neq('chapter', 'Previous Year Questions')
+      .overlaps('exams', [exam])
       .range(from, from + PAGE - 1);
     if (error) throw error;
     (data || []).forEach(row => {
@@ -1086,7 +1089,7 @@ async function readGrandTestPaperNames() {
   return names;
 }
 
-function nextGrandTestPaperName(existingNames) {
+function nextGrandTestPaperName(existingNames, exam) {
   const names = existingNames instanceof Set ? existingNames : new Set(existingNames || []);
   const upper = new Set([...names].map(name => String(name).trim().toUpperCase().replace(/\s+/g, '')));
   let highest = 0;
@@ -1095,8 +1098,8 @@ function nextGrandTestPaperName(existingNames) {
     if (match) highest = Math.max(highest, Number(match[1]) || 0);
   });
   let next = Math.max(highest, names.size) + 1;
-  while (upper.has(`GT${next}`)) next += 1;
-  return `GT${next}`;
+  while (upper.has(`${exam}GT${next}`)) next += 1;
+  return `${exam} GT${next}`;
 }
 
 function applyQuestionFilters(query, params) {
@@ -1931,11 +1934,15 @@ router.post('/taxonomy/delete', ...CREATE_ROLES, async (req, res) => {
   }
 });
 
-// Next automatic Grand Test paper name, e.g. "GT4" (added).
+// Next automatic Grand Test paper name for one exam type, e.g. "NEET GT4" (added).
 router.get('/grand-test/next-paper', ...CREATE_ROLES, async (req, res) => {
+  const exam = String(req.query.exam || '').trim().toUpperCase();
+  if (!GT_PAPER_EXAMS.includes(exam)) {
+    return res.status(400).json({ error: 'exam must be NEET, JEE or KCET.' });
+  }
   try {
-    const names = await readGrandTestPaperNames();
-    res.json({ paper: nextGrandTestPaperName(names), existingPapers: names.size });
+    const names = await readGrandTestPaperNames(exam);
+    res.json({ paper: nextGrandTestPaperName(names, exam), existingPapers: names.size });
   } catch (error) {
     res.status(500).json({ error: 'Failed to assign Grand Test paper name.', details: error.message });
   }

@@ -18,7 +18,7 @@ function fnSource(src, signature) {
 
 function loadServerHelpers(rows) {
   const code = [
-    'const GT_PAPER_NAME_RE = /^GT\\s*(\\d+)$/i;',
+    'const GT_PAPER_NAME_RE = /^(?:(?:NEET|JEE|KCET)\\s+)?GT\\s*(\\d+)$/i;',
     'const MAX_CHAPTER_FILTERS = 50;',
     "const SAVED_QUESTION_EXAMS = ['NEET', 'JEE', 'KCET', 'NEET/JEE'];",
     fnSource(questions, 'function examFilterValues('),

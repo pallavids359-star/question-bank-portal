@@ -22,15 +22,22 @@ function loadNextNameFn() {
   return sandbox.module.exports;
 }
 
-test('Grand Test paper names are GT1, GT2… and never reused', () => {
+test('Grand Test paper names are numbered per exam type and never reused', () => {
   const next = loadNextNameFn();
-  assert.equal(next(new Set()), 'GT1');
-  assert.equal(next(new Set(['GT1', 'GT2'])), 'GT3');
+  for (const exam of ['NEET', 'JEE', 'KCET']) assert.equal(next(new Set(), exam), `${exam} GT1`);
+  assert.equal(next(new Set(['NEET GT1', 'NEET GT2']), 'NEET'), 'NEET GT3');
   // GT2 deleted: still moves forward, never back to GT2.
-  assert.equal(next(new Set(['GT1', 'GT3'])), 'GT4');
+  assert.equal(next(new Set(['JEE GT1', 'JEE GT3']), 'JEE'), 'JEE GT4');
   // Older custom-named papers count towards the number.
-  assert.equal(next(new Set(['ReNEET', 'Mock A'])), 'GT3');
-  assert.equal(next(new Set(['ReNEET', 'GT3'])), 'GT4');
+  assert.equal(next(new Set(['ReNEET', 'Mock A']), 'NEET'), 'NEET GT3');
+  assert.equal(next(new Set(['ReNEET', 'GT3']), 'NEET'), 'NEET GT4');
+});
+
+test('Only papers of the selected exam type are counted, and changing exam gets a new name', () => {
+  assert.match(questions, /\.overlaps\('exams', \[exam\]\)/);
+  assert.match(questions, /if \(!GT_PAPER_EXAMS\.includes\(exam\)\)/);
+  assert.match(bulk, /next-paper\?exam=' \+ encodeURIComponent\(exam\)/);
+  assert.match(bulk, /if \(state\.autoGrandTestPaperExam !== exam\) \{/);
 });
 
 test('Server exposes next Grand Test name to adders/admins only', () => {
