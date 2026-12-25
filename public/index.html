@@ -6187,6 +6187,11 @@ fillDefaultPredef();
   if (bulkClassEl) bulkClassEl.addEventListener('change', updateBulkChapterOptions);
   if (bulkExamEl) bulkExamEl.addEventListener('change', updateBulkMarksForExam);
   if (bulkExamEl) bulkExamEl.addEventListener('change', function() {
+    // Selecting KCET always starts with PCMB; PCM / PCB can still be chosen after.
+    if (bulkExamEl.value === 'KCET' && bulkCoverageEl) {
+      updateGrandTestCoverageOptions();
+      bulkCoverageEl.value = 'PCMB';
+    }
     updateGrandTestCoverageOptions();
     if (window.BulkModule?.runParse) window.BulkModule.runParse();
   });
