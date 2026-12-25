@@ -289,9 +289,9 @@
     mcq_multiple: 'Multiple Correct',
     statement_based: 'Statement Based',
     assertion_reason: 'Assertion Reason',
-    match: 'Match the Following',
+    match: 'Match Following / Matrix',
     matrix: 'Matrix Match',
-    numerical: 'Numerical / Float',
+    numerical: 'Numerical / Integer',
     integer: 'Integer Type',
     true_false: 'True / False',
     case_study: 'Case Study / Passage',
@@ -307,6 +307,10 @@
     fill_blank: 'Fill in the Blank',
     multi_part: 'Multi-Part Question',
   };
+
+  // Matrix is the same type as Match Following, and Integer the same as
+  // Numerical (the server already stores each pair as one type).
+  const COMBINED_QTYPES = { matrix: 'match', integer: 'numerical' };
 
   // ── OPTION & BOUNDARY PATTERNS ────────────────────────────────────
   const OPTION_LABEL_PATTERN = '(IV|III|II|I|[A-Da-d1-4])';
@@ -1574,6 +1578,7 @@ if (mode === 'col1') {
       const qType = detectBlockType(block);
       const parser = ParserRegistry.get(qType);
       const question = parser.parse(block, meta);
+      question.qType = COMBINED_QTYPES[question.qType] || question.qType;
       // Exact LaTeX of this question: tells an edited question from untouched ones.
       question.rawKey = block.lines.map(line => line.text).join('\n');
       if (meta.isPaperSet) {
